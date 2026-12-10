@@ -60,3 +60,17 @@ export async function listItems(db: D1Database, f: { state?: NewsState; limit: n
   const r = await (f.state ? stmt.bind(f.state, f.limit) : stmt.bind(f.limit)).all<NewsItem>();
   return r.results;
 }
+
+// Enabled sources, least recently fetched first (never-fetched first).
+export async function listDueSources(db: D1Database, limit: number): Promise<NewsSource[]> {
+  const r = await db
+    .prepare('SELECT * FROM news_sources WHERE enabled = 1 ORDER BY last_fetched_at IS NOT NULL, last_fetched_at, id LIMIT ?')
+    .bind(limit)
+    .all<NewsSource>();
+  return r.results;
+}
+
+export async function listOldestNew(db: D1Database, limit: number): Promise<NewsItem[]> {
+  const r = await db.prepare("SELECT * FROM news_items WHERE state = 'new' ORDER BY id LIMIT ?").bind(limit).all<NewsItem>();
+  return r.results;
+}

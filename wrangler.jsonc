@@ -20,5 +20,5 @@
     "EXTRACTOR": "workers-ai",
     "WORKERS_AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
   },
-  "triggers": { "crons": ["0 18 * * *", "0 */3 * * *"] }
+  "triggers": { "crons": ["0 18 * * *", "0 * * * *"] }
 }

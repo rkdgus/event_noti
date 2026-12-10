@@ -28,7 +28,7 @@ function str(form: Form, key: string): string {
   return (s ?? '').trim();
 }
 
-function validDate(s: string): boolean {
+export function isValidDate(s: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
   if (!m) return false;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
@@ -49,10 +49,10 @@ export function validateEventForm(form: Form): Result {
   else if (title.length > MAX.title) errors.title = `행사명은 ${MAX.title}자 이하로 입력해 주세요.`;
 
   const start = str(form, 'start_date');
-  if (!validDate(start)) errors.start_date = DATE_ERR;
+  if (!isValidDate(start)) errors.start_date = DATE_ERR;
   const endRaw = str(form, 'end_date');
   const end = endRaw || start;
-  if (endRaw && !validDate(endRaw)) errors.end_date = DATE_ERR;
+  if (endRaw && !isValidDate(endRaw)) errors.end_date = DATE_ERR;
   else if (!errors.start_date && end < start) errors.end_date = '종료일이 시작일보다 빠릅니다.';
 
   const region = str(form, 'region');

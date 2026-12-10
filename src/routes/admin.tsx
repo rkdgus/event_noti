@@ -14,6 +14,7 @@ import { ImageError, saveImage } from '../services/images';
 import { Dashboard, EventEditPage, EventsPage, PendingPage, rowToValues } from '../views/admin/pages';
 import type { FormValues } from '../views/form';
 import { LoginPage } from '../views/admin/login';
+import { collectNews } from '../news/collect';
 import { syncTourApi } from '../sync/tourapi';
 import { todayKst } from '../domain/dates';
 import { nowOf } from '../domain/clock';
@@ -200,6 +201,8 @@ admin.post('/news/items/:id/convert', async (c) => {
   await setItemState(c.env.DB, item.id, 'converted', item.reason);
   return c.redirect(`/admin/events/${eventId}/edit`, 303);
 });
+
+admin.post('/news/run', async (c) => c.json(await collectNews(c.env, todayKst(nowOf(c)))));
 
 admin.post('/tourapi/run', async (c) => c.json(await syncTourApi(c.env, todayKst(nowOf(c)))));
 
