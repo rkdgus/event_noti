@@ -4,6 +4,7 @@ import { app } from '../src/index';
 import { getById, insertEvent } from '../src/db/events';
 import type { EventInput } from '../src/domain/validate';
 import { adminCookie } from './helpers/admin';
+import { countingDb } from './helpers/count-db';
 
 const NOW = { 'x-test-now': '2026-12-15T03:00:00Z' };
 const base: EventInput = {
@@ -155,5 +156,61 @@ describe('admin create / edit', () => {
       method: 'POST', headers: { cookie: await adminCookie(env), origin: 'http://evil.com' },
     }, env);
     expect(bad.status).toBe(403);
+  });
+});
+
+describe('final review fixes: admin', () => {
+  async function reqDb(db: D1Database, path: string) {
+    return app.request(path, { headers: { ...NOW, cookie: await adminCookie(env) } }, { ...env, DB: db });
+  }
+
+  it('pending page with 35 rows: 30 shown with total, constant D1 queries, duplicates still found', async () => {
+    for (let i = 0; i < 35; i++) await ins({ title: `대기 행사 ${i}번`, start_date: `2026-12-${String(16 + (i % 10)).padStart(2, '0')}`, end_date: '2026-12-28' });
+    await ins({ title: '대기 행사 공식', source: 'tourapi', status: 'approved', start_date: '2026-12-16', end_date: '2026-12-30' });
+    await ins({ title: '대기 행사 거절', status: 'rejected', start_date: '2026-12-16', end_date: '2026-12-30' });
+    const c = countingDb(env.DB);
+    const r = await reqDb(c.db, '/admin/pending');
+    expect(r.status).toBe(200);
+    expect(c.count()).toBeLessThanOrEqual(5);
+    const html = await r.text();
+    expect(html).toContain('승인 대기 35건 중 30건 표시');
+    expect((html.match(/수정 후 승인/g) ?? []).length).toBe(30);
+    expect(html).toMatch(/중복 가능성: <a[^>]*>대기 행사 공식<\/a>/);
+    expect(html).not.toContain('대기 행사 거절');
+  });
+
+  it('pending duplicate hint respects date overlap', async () => {
+    await ins({ title: '한라 봄 축제', start_date: '2026-12-20', end_date: '2026-12-21' });
+    await ins({ title: '한라 봄 축제 공식', source: 'tourapi', status: 'approved', start_date: '2027-03-01', end_date: '2027-03-02' });
+    expect(await text('/admin/pending')).not.toContain('중복 가능성');
+  });
+
+  it('pending page shows weekday labels', async () => {
+    await ins({ title: '주말장', weekdays: [0, 6] });
+    const html = await text('/admin/pending');
+    expect(html).toContain('매주 일, 토');
+    expect(html).not.toContain('매주 0,6');
+  });
+
+  it('tourapi events: no delete button and delete route refuses', async () => {
+    const id = await ins({ title: '투어', source: 'tourapi', status: 'approved' });
+    const other = await ins({ title: '제보건', status: 'approved' });
+    const html = await text('/admin/events');
+    expect(html).not.toContain(`/admin/events/${id}/delete`);
+    expect(html).toContain(`/admin/events/${other}/delete`);
+    const r = await req(`/admin/events/${id}/delete`, { form: {} });
+    expect(r.status).toBe(400);
+    expect(await r.text()).toContain('자동 수집 행사는 삭제 대신 숨김을 사용해 주세요.');
+    expect(await getById(env.DB, id)).not.toBeNull();
+  });
+
+  it('/admin/events shows at most the latest 200', async () => {
+    const stmts = Array.from({ length: 205 }, (_, i) =>
+      env.DB.prepare("INSERT INTO events (source, status, title, start_date, end_date, region, category) VALUES ('admin','approved',?, '2026-12-20','2026-12-21','제주시 동지역','기타')").bind(`행사${i}`));
+    await env.DB.batch(stmts);
+    const html = await text('/admin/events');
+    expect((html.match(/>수정</g) ?? []).length).toBe(200);
+    expect(html).toContain('행사204');
+    expect(html).not.toContain('행사4<');
   });
 });

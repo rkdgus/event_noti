@@ -135,15 +135,15 @@ export async function deleteEvent(db: D1Database, id: number): Promise<void> {
 
 export async function listAdmin(
   db: D1Database,
-  f: { status?: Status; source?: Source; removed?: boolean },
+  f: { status?: Status; source?: Source; removed?: boolean; limit: number },
 ): Promise<EventRow[]> {
   const where: string[] = [];
   const args: unknown[] = [];
   if (f.status) { where.push('status = ?'); args.push(f.status); }
   if (f.source) { where.push('source = ?'); args.push(f.source); }
   if (f.removed !== undefined) { where.push('source_removed = ?'); args.push(f.removed ? 1 : 0); }
-  const sql = `SELECT * FROM events${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY start_date DESC, id DESC`;
-  const { results } = await db.prepare(sql).bind(...args).all<RawRow>();
+  const sql = `SELECT * FROM events${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`;
+  const { results } = await db.prepare(sql).bind(...args, f.limit).all<RawRow>();
   return results.map(toRow);
 }
 
@@ -165,6 +165,11 @@ function sharesSubstring(a: string, b: string, n = 4): boolean {
   return false;
 }
 
+function isPossibleDuplicate(e: { id: number; start_date: string; end_date: string }, mine: string, r: RawRow): boolean {
+  return r.id !== e.id && r.status !== 'rejected' && r.start_date <= e.end_date && r.end_date >= e.start_date &&
+    sharesSubstring(mine, normTitle(r.title));
+}
+
 export async function findPossibleDuplicates(
   db: D1Database,
   e: { id: number; title: string; start_date: string; end_date: string },
@@ -174,5 +179,31 @@ export async function findPossibleDuplicates(
     .bind(e.id, e.end_date, e.start_date)
     .all<RawRow>();
   const mine = normTitle(e.title);
-  return results.filter((r) => sharesSubstring(mine, normTitle(r.title))).map(toRow);
+  return results.filter((r) => isPossibleDuplicate(e, mine, r)).map(toRow);
+}
+
+/** Pending rows (up to `limit`) with duplicate hints, in a constant number of D1 queries. */
+export async function listPendingWithDuplicates(
+  db: D1Database,
+  limit: number,
+): Promise<{ total: number; items: { e: EventRow; dups: EventRow[] }[] }> {
+  const [total, pending] = await Promise.all([
+    countPending(db),
+    db.prepare("SELECT * FROM events WHERE status = 'pending' ORDER BY start_date DESC, id DESC LIMIT ?").bind(limit).all<RawRow>(),
+  ]);
+  const rows = pending.results;
+  if (!rows.length) return { total, items: [] };
+  const lo = rows.reduce((m, r) => (r.start_date < m ? r.start_date : m), rows[0].start_date);
+  const hi = rows.reduce((m, r) => (r.end_date > m ? r.end_date : m), rows[0].end_date);
+  const { results: cands } = await db
+    .prepare("SELECT * FROM events WHERE status != 'rejected' AND start_date <= ? AND end_date >= ?")
+    .bind(hi, lo)
+    .all<RawRow>();
+  return {
+    total,
+    items: rows.map((raw) => {
+      const mine = normTitle(raw.title);
+      return { e: toRow(raw), dups: cands.filter((r) => isPossibleDuplicate(raw, mine, r)).map(toRow) };
+    }),
+  };
 }

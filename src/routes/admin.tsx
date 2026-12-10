@@ -5,7 +5,7 @@ import type { MiddlewareHandler } from 'hono';
 import type { Env } from '../env';
 import { safeEqual, signSession, verifySession } from '../services/auth';
 import {
-  countPending, deleteEvent, findPossibleDuplicates, getById, insertEvent, listAdmin,
+  countPending, deleteEvent, getById, insertEvent, listAdmin, listPendingWithDuplicates,
   setSourceRemoved, setStatus, updateEvent, type EventRow,
 } from '../db/events';
 import { SOURCES, STATUSES, type Source, type Status } from '../domain/types';
@@ -24,6 +24,8 @@ import { NewsPage } from '../views/admin/news';
 export const admin = new Hono<{ Bindings: Env }>();
 
 const MAX_FAILS = 5;
+const PENDING_PAGE_SIZE = 30;
+const EVENTS_PAGE_SIZE = 200;
 const WINDOW_SECONDS = 900;
 const SESSION_SECONDS = 30 * 24 * 3600;
 
@@ -110,9 +112,8 @@ const backTo = (e: EventRow) => (e.status === 'pending' ? '/admin/pending' : '/a
 admin.get('/', async (c) => c.html(<Dashboard pending={await countPending(c.env.DB)} />));
 
 admin.get('/pending', async (c) => {
-  const rows = await listAdmin(c.env.DB, { status: 'pending' });
-  const items = await Promise.all(rows.map(async (e) => ({ e, dups: await findPossibleDuplicates(c.env.DB, e) })));
-  return c.html(<PendingPage items={items} />);
+  const { total, items } = await listPendingWithDuplicates(c.env.DB, PENDING_PAGE_SIZE);
+  return c.html(<PendingPage items={items} total={total} />);
 });
 
 admin.get('/events', async (c) => {
@@ -120,8 +121,8 @@ admin.get('/events', async (c) => {
   const source = (SOURCES as readonly string[]).includes(q.source ?? '') ? (q.source as Source) : undefined;
   const status = (STATUSES as readonly string[]).includes(q.status ?? '') ? (q.status as Status) : undefined;
   const removed = q.removed === '1' ? true : undefined;
-  const rows = await listAdmin(c.env.DB, { source, status, removed });
-  return c.html(<EventsPage rows={rows} filter={{ source, status, removed: removed === true }} />);
+  const rows = await listAdmin(c.env.DB, { source, status, removed, limit: EVENTS_PAGE_SIZE });
+  return c.html(<EventsPage rows={rows} limit={EVENTS_PAGE_SIZE} filter={{ source, status, removed: removed === true }} />);
 });
 
 admin.get('/events/new', (c) =>
@@ -223,6 +224,8 @@ admin.post('/events/:id/restore', (c) =>
 
 admin.post('/events/:id/delete', (c) =>
   withEvent(c, async (e) => {
+    // A deleted TourAPI row would be re-inserted as approved by the next sync.
+    if (e.source === 'tourapi') return c.text('자동 수집 행사는 삭제 대신 숨김을 사용해 주세요.', 400);
     await deleteEvent(c.env.DB, e.id);
     return c.redirect(backTo(e), 303);
   }));

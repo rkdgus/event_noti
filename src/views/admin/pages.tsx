@@ -1,5 +1,5 @@
 import type { EventRow } from '../../db/events';
-import { formatWeekdays } from '../../domain/dates';
+import { WEEKDAY_LABELS } from '../../domain/types';
 import { EventForm, type FormValues } from '../form';
 import { Layout } from '../layout';
 import { safeUrl } from '../safe-url';
@@ -45,11 +45,12 @@ export function Dashboard({ pending }: { pending: number }) {
   );
 }
 
-export function PendingPage({ items }: { items: { e: EventRow; dups: EventRow[] }[] }) {
+export function PendingPage({ items, total }: { items: { e: EventRow; dups: EventRow[] }[]; total: number }) {
   return (
     <Layout title={T('승인 대기')}>
       <p><a href="/admin">← 관리자 홈</a></p>
-      <h1>승인 대기 {items.length}건</h1>
+      <h1>승인 대기 {total}건</h1>
+      {total > items.length ? <p class="meta">승인 대기 {total}건 중 {items.length}건 표시</p> : null}
       {items.length === 0 ? <p class="empty">대기 중인 항목이 없어요.</p> : null}
       {items.map(({ e, dups }) => {
         const link = safeUrl(e.link_url);
@@ -58,7 +59,7 @@ export function PendingPage({ items }: { items: { e: EventRow; dups: EventRow[] 
             <h2>{e.title}<span class="badge">{SOURCE_LABEL[e.source] ?? e.source}</span></h2>
             <div class="meta">
               {e.start_date} ~ {e.end_date}
-              {e.weekdays ? ` (매주 ${formatWeekdays(e.weekdays)})` : ''}
+              {e.weekdays?.length ? ` (매주 ${e.weekdays.map((w) => WEEKDAY_LABELS[w]).join(', ')})` : ''}
               {e.place_name ? ` · ${e.place_name}` : ''}
             </div>
             {e.description ? <p>{e.description}</p> : null}
@@ -77,7 +78,9 @@ export function PendingPage({ items }: { items: { e: EventRow; dups: EventRow[] 
   );
 }
 
-export function EventsPage({ rows, filter }: { rows: EventRow[]; filter: { source?: string; status?: string; removed?: boolean } }) {
+export function EventsPage({ rows, limit, filter }: {
+  rows: EventRow[]; limit: number; filter: { source?: string; status?: string; removed?: boolean };
+}) {
   const opt = (name: string, items: [string, string][], cur?: string) => (
     <select name={name}>
       <option value="">{name === 'source' ? '전체 출처' : '전체 상태'}</option>
@@ -88,6 +91,7 @@ export function EventsPage({ rows, filter }: { rows: EventRow[]; filter: { sourc
     <Layout title={T('전체 행사')}>
       <p><a href="/admin">← 관리자 홈</a></p>
       <h1>전체 행사 {rows.length}건</h1>
+      {rows.length >= limit ? <p class="meta">최근 등록된 {limit}건만 표시해요.</p> : null}
       <form class="filters" method="get" action="/admin/events">
         {opt('source', Object.entries(SOURCE_LABEL), filter.source)}
         {opt('status', Object.entries(STATUS_LABEL), filter.status)}
@@ -109,7 +113,7 @@ export function EventsPage({ rows, filter }: { rows: EventRow[]; filter: { sourc
               ? <PostButton action={`/admin/events/${e.id}/status`} label="숨기기" fields={{ status: 'hidden' }} />
               : <PostButton action={`/admin/events/${e.id}/status`} label={e.status === 'hidden' ? '다시 보이기' : '승인'} fields={{ status: 'approved' }} />}{' '}
             {e.source_removed ? <PostButton action={`/admin/events/${e.id}/restore`} label="사라짐 표시 해제" /> : null}{' '}
-            <PostButton action={`/admin/events/${e.id}/delete`} label="삭제" confirm="정말 삭제할까요?" />
+            {e.source === 'tourapi' ? null : <PostButton action={`/admin/events/${e.id}/delete`} label="삭제" confirm="정말 삭제할까요?" />}
           </p>
         </section>
       ))}
