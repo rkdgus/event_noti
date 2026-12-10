@@ -1,0 +1,5 @@
+TOURAPI_KEY=dummy-tourapi-key
+ADMIN_PASSWORD=dummy-admin-password
+SESSION_SECRET=dummy-session-secret-change-me
+TURNSTILE_SECRET=1x0000000000000000000000000000000AA
+# ANTHROPIC_API_KEY=optional
