@@ -1,3 +1,4 @@
+import { safeUrl } from './safe-url';
 import type { EventRow } from '../db/events';
 import { CATEGORIES, REGIONS, WEEKDAY_LABELS } from '../domain/types';
 import { Layout } from './layout';
@@ -55,7 +56,7 @@ export function ListPage({ rows, q, today }: { rows: (EventRow & { next: string 
       ) : (
         rows.map((e) => (
           <a class="card" href={`/events/${e.id}`}>
-            {e.image_url ? <img src={e.image_url} alt="" loading="lazy" /> : <div class="ph" />}
+            {safeUrl(e.image_url) ? <img src={safeUrl(e.image_url)!} alt="" loading="lazy" /> : <div class="ph" />}
             <div>
               <h2>
                 {e.title}
