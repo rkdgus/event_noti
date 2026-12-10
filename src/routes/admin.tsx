@@ -14,7 +14,7 @@ const SESSION_SECONDS = 30 * 24 * 3600;
 
 export const requireAdmin: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
   const token = getCookie(c, 'sess');
-  if (!token || !(await verifySession(c.env.SESSION_SECRET, token))) return c.redirect('/admin/login');
+  if (!c.env.SESSION_SECRET || !token || !(await verifySession(c.env.SESSION_SECRET, token))) return c.redirect('/admin/login');
   await next();
 };
 
@@ -39,6 +39,9 @@ admin.use('*', async (c, next) => {
 admin.get('/login', (c) => c.html(<LoginPage />));
 
 admin.post('/login', async (c) => {
+  if (!c.env.ADMIN_PASSWORD || !c.env.SESSION_SECRET) {
+    return c.text('관리자 설정이 완료되지 않았어요.', 503);
+  }
   const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
   const key = `login:${ip}`;
   const fails = Number((await c.env.KV.get(key)) ?? '0');
@@ -47,7 +50,7 @@ admin.post('/login', async (c) => {
   }
   const body = await c.req.parseBody();
   const password = typeof body.password === 'string' ? body.password : '';
-  if (!(await safeEqual(password, c.env.ADMIN_PASSWORD))) {
+  if (!password || !(await safeEqual(password, c.env.ADMIN_PASSWORD))) {
     await c.env.KV.put(key, String(fails + 1), { expirationTtl: WINDOW_SECONDS });
     return c.html(<LoginPage error="비밀번호가 맞지 않아요." />, 401);
   }

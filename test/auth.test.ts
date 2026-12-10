@@ -5,12 +5,12 @@ import { signSession } from '../src/services/auth';
 import { adminCookie } from './helpers/admin';
 
 const ORIGIN = 'http://localhost';
-function login(password: string, ip = '1.1.1.1', origin: string | null = ORIGIN) {
+function login(password: string, ip = '1.1.1.1', origin: string | null = ORIGIN, e: typeof env = env) {
   const headers: Record<string, string> = {
     'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': ip,
   };
   if (origin) headers.origin = origin;
-  return app.request('/admin/login', { method: 'POST', body: new URLSearchParams({ password }), headers }, env);
+  return app.request('/admin/login', { method: 'POST', body: new URLSearchParams({ password }), headers }, e);
 }
 const get = (cookie?: string) =>
   app.request('/admin', { headers: cookie ? { cookie } : {} }, env, undefined as never);
@@ -45,6 +45,7 @@ describe('admin auth', () => {
     expect(sc).toContain('Secure');
     expect(sc).toContain('SameSite=Lax');
     expect(sc).toContain('Path=/admin');
+    expect(sc).toContain('Max-Age=2592000');
     const page = await get(sc.split(';')[0]);
     expect(page.status).toBe(200);
     expect(await page.text()).toContain('관리자');
@@ -74,5 +75,24 @@ describe('admin auth', () => {
     const r = await app.request('/admin/logout', { method: 'POST', headers: { origin: ORIGIN, cookie: await adminCookie(env) } }, env);
     expect(r.status).toBe(302);
     expect(r.headers.get('set-cookie')).toMatch(/sess=;/);
+  });
+
+  it('malformed token redirects', async () => {
+    expect((await get('sess=abc')).status).toBe(302);
+  });
+
+  it('unset/empty ADMIN_PASSWORD or SESSION_SECRET -> 503, no session', async () => {
+    for (const over of [{ ADMIN_PASSWORD: '' }, { SESSION_SECRET: '' }]) {
+      const e = { ...env, ...over } as typeof env;
+      const r = await login('', '6.6.6.6', ORIGIN, e);
+      expect(r.status).toBe(503);
+      expect(r.headers.get('set-cookie')).toBeNull();
+    }
+  });
+
+  it('empty submitted password -> 401', async () => {
+    const r = await login('', '7.7.7.7');
+    expect(r.status).toBe(401);
+    expect(r.headers.get('set-cookie')).toBeNull();
   });
 });
