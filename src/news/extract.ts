@@ -98,6 +98,7 @@ export class ClaudeExtractor implements Extractor {
       method: 'POST',
       headers: { 'x-api-key': this.apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 800, messages: [{ role: 'user', content: prompt(a) }] }),
+      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) throw new Error(`Claude API ${res.status}`);
     const j: any = await res.json();

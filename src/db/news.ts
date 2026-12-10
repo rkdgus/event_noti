@@ -70,7 +70,47 @@ export async function listDueSources(db: D1Database, limit: number): Promise<New
   return r.results;
 }
 
-export async function listOldestNew(db: D1Database, limit: number): Promise<NewsItem[]> {
-  const r = await db.prepare("SELECT * FROM news_items WHERE state = 'new' ORDER BY id LIMIT ?").bind(limit).all<NewsItem>();
+// Newest articles first (by published time, falling back to when we saw them).
+export async function listNewestNew(db: D1Database, limit: number): Promise<NewsItem[]> {
+  const r = await db
+    .prepare("SELECT * FROM news_items WHERE state = 'new' ORDER BY datetime(COALESCE(published_at, created_at)) DESC, id DESC LIMIT ?")
+    .bind(limit)
+    .all<NewsItem>();
   return r.results;
+}
+
+/** URLs (of the given ones) already stored. One query; keep urls.length well under D1's 100 bound-parameter cap. */
+export async function existingUrls(db: D1Database, urls: string[]): Promise<Set<string>> {
+  if (!urls.length) return new Set();
+  const r = await db
+    .prepare(`SELECT url FROM news_items WHERE url IN (${urls.map(() => '?').join(',')})`)
+    .bind(...urls)
+    .all<{ url: string }>();
+  return new Set(r.results.map((x) => x.url));
+}
+
+type NewItemRow = { source_id: number | null; url: string; title: string | null; published_at: string | null; state: NewsState; reason: string | null };
+const ROWS_PER_INSERT = 15; // 6 params per row; D1 caps bound parameters at 100 per statement
+
+/** Multi-row INSERT OR IGNORE statements for one db.batch(). */
+export function insertNewsItemsStatements(db: D1Database, rows: NewItemRow[]): D1PreparedStatement[] {
+  const out: D1PreparedStatement[] = [];
+  for (let i = 0; i < rows.length; i += ROWS_PER_INSERT) {
+    const chunk = rows.slice(i, i + ROWS_PER_INSERT);
+    out.push(
+      db
+        .prepare(`INSERT OR IGNORE INTO news_items (source_id, url, title, published_at, state, reason) VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?)').join(', ')}`)
+        .bind(...chunk.flatMap((x) => [x.source_id, x.url, x.title, x.published_at, x.state, x.reason])),
+    );
+  }
+  return out;
+}
+
+/** Excludes still-'new' items published (or first seen) before `cutoff` (YYYY-MM-DD). */
+export async function excludeStaleNew(db: D1Database, cutoff: string, reason: string): Promise<number> {
+  const r = await db
+    .prepare("UPDATE news_items SET state = 'excluded', reason = ? WHERE state = 'new' AND date(COALESCE(published_at, created_at)) < ?")
+    .bind(reason, cutoff)
+    .run();
+  return r.meta.changes ?? 0;
 }

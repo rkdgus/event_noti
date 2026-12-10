@@ -4,6 +4,7 @@ import { collectNews } from '../src/news/collect';
 import type { Extractor } from '../src/news/extract';
 import { app } from '../src/index';
 import { adminCookie } from './helpers/admin';
+import { countingDb } from './helpers/count-db';
 
 const TODAY = '2026-12-10';
 const BODY = '비밀본문SECRETBODY';
@@ -69,9 +70,23 @@ describe('collectNews', () => {
     expect((await env.DB.prepare('SELECT COUNT(*) n FROM events').first<any>()).n).toBe(1);
   });
 
-  it('extractor throwing -> failed, run continues', async () => {
-    const bad: Extractor = { async extract(a) { if (a.title.includes('마켓')) throw new Error('boom'); return { is_event: false, reason: '행사 아님' }; } };
+  it('extractor throwing (AI error) -> item stays new, run stops', async () => {
+    let calls = 0;
+    const bad: Extractor = { async extract() { calls++; throw new Error('AI daily limit'); } };
     const r = await collectNews(env, TODAY, { fetchFn: mkFetch(), extractor: bad });
+    expect(r.failed).toBe(0);
+    expect(calls).toBe(1);
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(2);
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='failed'").first<any>()).n).toBe(0);
+  });
+
+  it('article fetch error -> failed with fixed reason, run continues', async () => {
+    const f = (async (input: any) => {
+      const u = String(input);
+      if (u === 'https://a.example/1') return new Response('x', { status: 503 });
+      return mkFetch()(input);
+    }) as typeof fetch;
+    const r = await collectNews(env, TODAY, { fetchFn: f, extractor });
     expect(r.failed).toBe(1);
     const i = await env.DB.prepare("SELECT state, reason FROM news_items WHERE url='https://a.example/1'").first<any>();
     expect(i.state).toBe('failed');
@@ -87,7 +102,7 @@ describe('collectNews', () => {
     expect(i.reason).toBe('이미 끝난 행사');
   });
 
-  it('limits to 2 sources and 5 extractions per run; leftovers stay new', async () => {
+  it('limits to 2 sources and 3 extractions per run; leftovers stay new', async () => {
     await setup(['https://c.example/rss']);
     const many = rss(Array.from({ length: 8 }, (_, i) => [`마켓 ${i}`, `https://c.example/${i}`] as [string, string]));
     const f = (async (input: any) => {
@@ -96,10 +111,10 @@ describe('collectNews', () => {
       return new Response('<article>x</article>');
     }) as typeof fetch;
     const r = await collectNews(env, TODAY, { fetchFn: f, extractor: { async extract() { return { is_event: false, reason: '행사 아님' }; } } });
-    expect(r.excluded).toBe(5);
-    expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(3);
+    expect(r.excluded).toBe(3);
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(5);
     await collectNews(env, TODAY, { fetchFn: f, extractor: { async extract() { return { is_event: false, reason: '행사 아님' }; } } });
-    expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(0);
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(2);
   });
 
   it('stops when fetch budget is exhausted', async () => {
@@ -111,6 +126,107 @@ describe('collectNews', () => {
     expect(n).toBeLessThanOrEqual(3);
     expect(r.created + r.excluded).toBeLessThanOrEqual(2);
     expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBeGreaterThanOrEqual(3);
+  });
+});
+
+const rssDated = (items: [string, string, string][]) =>
+  `<?xml version="1.0"?><rss version="2.0"><channel>${items
+    .map(([t, u, d]) => `<item><title>${t}</title><link>${u}</link><pubDate>${d}</pubDate></item>`)
+    .join('')}</channel></rss>`;
+const noEvent: Extractor = { async extract() { return { is_event: false, reason: '행사 아님' }; } };
+
+describe('collectNews D1 budget (free plan: 50 queries/invocation)', () => {
+  const big = (host: string, n: number) =>
+    rssDated(Array.from({ length: n }, (_, i) => [`마켓 ${i}`, `https://${host}/${i}`, new Date(Date.UTC(2026, 11, 9, 0, i)).toUTCString()] as [string, string, string]));
+  const bigFetch = (async (input: any) => {
+    const u = new URL(String(input));
+    if (u.pathname === '/rss') return new Response(big(u.host, 80));
+    return new Response('<article>x</article>');
+  }) as typeof fetch;
+
+  it('80-item feeds x2: caps 30 newest per feed and stays within 40 D1 queries', async () => {
+    await setup(['https://c.example/rss', 'https://d.example/rss']);
+    const c = countingDb(env.DB);
+    const r = await collectNews({ ...env, DB: c.db }, TODAY, { fetchFn: bigFetch, extractor: noEvent });
+    expect(c.count()).toBeLessThanOrEqual(40);
+    expect(r.fetched).toBe(2);
+    expect((await env.DB.prepare('SELECT COUNT(*) n FROM news_items').first<any>()).n).toBe(60);
+    // newest 30 kept (items 50..79)
+    expect(await env.DB.prepare("SELECT 1 FROM news_items WHERE url='https://c.example/79'").first()).toBeTruthy();
+    expect(await env.DB.prepare("SELECT 1 FROM news_items WHERE url='https://c.example/49'").first()).toBeNull();
+    const src = (await env.DB.prepare('SELECT * FROM news_sources ORDER BY id').all<any>()).results;
+    expect(src.every((s) => s.last_fetched_at && s.last_error === null)).toBe(true);
+    // re-run: dedupe via one SELECT, nothing re-inserted, still within budget
+    c.reset();
+    const r2 = await collectNews({ ...env, DB: c.db }, TODAY, { fetchFn: bigFetch, extractor: noEvent });
+    expect(c.count()).toBeLessThanOrEqual(40);
+    expect(r2.candidates + r2.excluded - 3).toBe(0); // only the 3 extractions this run
+  });
+
+  it('stops gracefully when the D1 budget is exhausted', async () => {
+    await setup(['https://c.example/rss', 'https://d.example/rss']);
+    const c = countingDb(env.DB);
+    await expect(collectNews({ ...env, DB: c.db }, TODAY, { fetchFn: bigFetch, extractor: noEvent, maxDbQueries: 5 })).resolves.toBeTruthy();
+    expect(c.count()).toBeLessThanOrEqual(5);
+  });
+
+  it('recordFetch failure does not abort the run', async () => {
+    await setup(['https://a.example/rss', 'https://b.example/rss']);
+    const c = countingDb(env.DB, { failOn: /UPDATE news_sources/ });
+    const r = await collectNews({ ...env, DB: c.db }, TODAY, { fetchFn: mkFetch(), extractor });
+    expect(r.created).toBe(1);
+  });
+});
+
+describe('collectNews ordering, staleness, timeouts', () => {
+  it('processes newest items first', async () => {
+    await setup(['https://c.example/rss']);
+    const xml = rssDated([
+      ['마켓 old', 'https://c.example/old', 'Tue, 08 Dec 2026 01:00:00 +0900'],
+      ['마켓 mid', 'https://c.example/mid', 'Wed, 09 Dec 2026 01:00:00 +0900'],
+      ['마켓 new', 'https://c.example/new', 'Thu, 10 Dec 2026 01:00:00 +0900'],
+      ['마켓 mid2', 'https://c.example/mid2', 'Wed, 09 Dec 2026 05:00:00 +0900'],
+    ]);
+    const seen: string[] = [];
+    const f = (async (input: any) => String(input).endsWith('/rss') ? new Response(xml) : new Response('<article>x</article>')) as typeof fetch;
+    await collectNews(env, TODAY, { fetchFn: f, extractor: { async extract(a) { seen.push(a.title); return { is_event: false, reason: '행사 아님' }; } } });
+    expect(seen).toEqual(['마켓 new', '마켓 mid2', '마켓 mid']);
+  });
+
+  it("auto-excludes 'new' items older than 3 days as 오래된 기사", async () => {
+    await setup(['https://c.example/rss']);
+    const s = await env.DB.prepare('SELECT id FROM news_sources').first<any>();
+    await env.DB.prepare("INSERT INTO news_items (source_id, url, title, published_at, state) VALUES (?, 'https://c.example/stale', '마켓 stale', '2026-12-05T00:00:00.000Z', 'new')").bind(s.id).run();
+    await env.DB.prepare("INSERT INTO news_items (source_id, url, title, published_at, state) VALUES (?, 'https://c.example/fresh', '마켓 fresh', '2026-12-08T00:00:00.000Z', 'new')").bind(s.id).run();
+    const f = (async (input: any) => String(input).endsWith('/rss') ? new Response(rss([])) : new Response('<article>x</article>')) as typeof fetch;
+    const seen: string[] = [];
+    await collectNews(env, TODAY, { fetchFn: f, extractor: { async extract(a) { seen.push(a.title); return { is_event: false, reason: '행사 아님' }; } } });
+    expect(seen).toEqual(['마켓 fresh']);
+    const st = await env.DB.prepare("SELECT state, reason FROM news_items WHERE url='https://c.example/stale'").first<any>();
+    expect(st).toEqual({ state: 'excluded', reason: '오래된 기사' });
+  });
+
+  it('passes a timeout signal to RSS and article fetches; a timeout fails only that article', async () => {
+    await setup(['https://a.example/rss']);
+    const signals: unknown[] = [];
+    const f = (async (input: any, init?: RequestInit) => {
+      signals.push(init?.signal);
+      if (String(input) === 'https://a.example/1') throw new DOMException('timed out', 'TimeoutError');
+      return mkFetch()(input);
+    }) as typeof fetch;
+    const r = await collectNews(env, TODAY, { fetchFn: f, extractor });
+    expect(signals.length).toBeGreaterThan(1);
+    expect(signals.every((s) => s instanceof AbortSignal)).toBe(true);
+    expect(r.failed).toBe(1);
+    expect((await env.DB.prepare("SELECT state FROM news_items WHERE url='https://a.example/1'").first<any>()).state).toBe('failed');
+  });
+
+  it('RSS timeout is recorded as a source error', async () => {
+    await setup(['https://a.example/rss']);
+    const f = (async () => { throw new DOMException('timed out', 'TimeoutError'); }) as typeof fetch;
+    await collectNews(env, TODAY, { fetchFn: f, extractor });
+    const src = await env.DB.prepare('SELECT * FROM news_sources').first<any>();
+    expect(src.last_error).toBeTruthy();
   });
 });
 

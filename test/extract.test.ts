@@ -50,6 +50,7 @@ describe('ClaudeExtractor', () => {
     expect(seen.url).toBe('https://api.anthropic.com/v1/messages');
     expect(seen.init.headers['x-api-key']).toBe('key');
     expect(JSON.parse(seen.init.body).model).toBe('claude-haiku-5-5');
+    expect(seen.init.signal).toBeInstanceOf(AbortSignal);
   });
   it('throws on HTTP error', async () => {
     const f = (async () => new Response('no', { status: 500 })) as typeof fetch;
