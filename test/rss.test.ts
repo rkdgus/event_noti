@@ -36,4 +36,11 @@ describe('looksLikeEvent', () => {
     expect(looksLikeEvent('벚꽃 축제 성료', '내년 축제 개최 예정')).toBe(true);
     expect(looksLikeEvent('', '체험 행사')).toBe(true);
   });
+  it('covers sports races and excludes result articles', () => {
+    expect(looksLikeEvent('제주 국제 트레일러닝 대회 참가자 모집', '')).toBe(true);
+    expect(looksLikeEvent('한라산 트레일 대회 우승', '')).toBe(false);
+    expect(looksLikeEvent('서귀포 오픈워터 수영대회 내달 열린다', '')).toBe(true);
+    expect(looksLikeEvent('제주 철인3종 대회 입상자', '')).toBe(false);
+    expect(looksLikeEvent('걷기 이벤트', '')).toBe(true);
+  });
 });

@@ -1,6 +1,7 @@
 import type { Env } from '../env';
 import type { EventInput } from '../domain/validate';
 import { classifyRegion } from '../domain/region';
+import type { Category } from '../domain/types';
 
 // ---------------------------------------------------------------------------
 // TourAPI (한국관광공사 국문 관광정보 KorService2) contract constants.
@@ -101,6 +102,17 @@ function imageOf(url?: string): string | null {
   return u.replace(/^http:\/\/(tong\.visitkorea\.or\.kr)/i, 'https://$1');
 }
 
+const CATEGORY_RULES: [Category, string[]][] = [
+  ['스포츠·대회', ['마라톤', '철인', '트라이애슬론', '울트라', '트레일', '수영', '대회', '레이스', '걷기']],
+  ['공연·전시', ['공연', '콘서트', '음악회', '연주회', '뮤지컬', '연극', '전시']],
+  ['마켓', ['마켓', '장터']],
+  ['체험·교육', ['체험']],
+];
+
+function categoryOf(title: string): Category {
+  return CATEGORY_RULES.find(([, words]) => words.some((w) => title.includes(w)))?.[0] ?? '축제';
+}
+
 /** Maps a list item (+ optional detail). Returns end==start if the API end date is missing/invalid. */
 export function mapItem(item: TourItem, detail?: TourDetail): Mapped {
   const start = ymd(item.eventstartdate) ?? '';
@@ -109,9 +121,10 @@ export function mapItem(item: TourItem, detail?: TourDetail): Mapped {
   const href = detail?.homepage ? /href=["']?(https?:\/\/[^"'\s>]+)/i.exec(detail.homepage)?.[1] : undefined;
   const bare = detail?.homepage && !href ? /^https?:\/\/\S+$/i.exec(detail.homepage.trim())?.[0] : undefined;
   const addr = [item.addr1].filter(Boolean).join(' ');
+  const title = (item.title ?? '').trim().slice(0, 200);
   return {
     external_id: String(item.contentid),
-    title: (item.title ?? '').trim().slice(0, 200),
+    title,
     start_date: start,
     end_date: end,
     weekdays: null,
@@ -119,7 +132,7 @@ export function mapItem(item: TourItem, detail?: TourDetail): Mapped {
     place_name: clip(detail?.eventplace && stripHtml(detail.eventplace), 200),
     address: clip(addr, 300),
     region: classifyRegion(item.addr1 ?? null) ?? DEFAULT_REGION,
-    category: '축제',
+    category: categoryOf(title),
     fee_text: clip(detail?.usetimefestival && stripHtml(detail.usetimefestival), 200),
     description: clip(detail?.overview && stripHtml(detail.overview), 2000),
     link_url: href ?? bare ?? null,
@@ -207,7 +220,7 @@ export async function syncTourApi(
         m.category, m.fee_text, desc, m.image_url, m.link_url, stamp]);
     } else {
       updates.push(db.prepare(
-        `UPDATE events SET title = ?2, start_date = ?3, end_date = ?4, address = ?5, region = ?6, image_url = ?7,
+        `UPDATE events SET title = ?2, start_date = ?3, end_date = ?4, address = ?5, region = ?6, image_url = ?7, category = ?15,
           time_text = CASE WHEN ?1 = 1 THEN ?8 ELSE time_text END,
           place_name = CASE WHEN ?1 = 1 THEN ?9 ELSE place_name END,
           fee_text = CASE WHEN ?1 = 1 THEN ?10 ELSE fee_text END,
@@ -216,7 +229,7 @@ export async function syncTourApi(
           last_seen_at = ?13, source_removed = 0, updated_at = datetime('now')
          WHERE id = ?14`,
       ).bind(detail ? 1 : 0, m.title, m.start_date, m.end_date, m.address, m.region, m.image_url,
-        m.time_text, m.place_name, m.fee_text, desc, m.link_url, stamp, row.id));
+        m.time_text, m.place_name, m.fee_text, desc, m.link_url, stamp, row.id, m.category));
     }
   }
   const stmts: D1PreparedStatement[] = [...updates];

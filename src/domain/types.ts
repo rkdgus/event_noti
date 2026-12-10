@@ -6,7 +6,7 @@ export const REGIONS = [
   '서귀포시 동부(남원·표선·성산)',
   '서귀포시 서부(안덕·대정)',
 ] as const;
-export const CATEGORIES = ['축제', '공연·전시', '마켓', '체험·교육', '기타'] as const;
+export const CATEGORIES = ['축제', '공연·전시', '마켓', '체험·교육', '스포츠·대회', '기타'] as const;
 export const SOURCES = ['tourapi', 'admin', 'submission', 'news'] as const;
 export const STATUSES = ['pending', 'approved', 'rejected', 'hidden'] as const;
 

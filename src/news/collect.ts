@@ -17,7 +17,7 @@ const MAX_DB_QUERIES = 40;
 const MAX_SOURCES = 2;
 const MAX_ITEMS_PER_FEED = 30;
 // Workers AI free allowance is small; keep per-run extractions low.
-const MAX_EXTRACTIONS = 3;
+const MAX_EXTRACTIONS = 6;
 const STALE_DAYS = 3;
 const FETCH_TIMEOUT_MS = 10_000;
 const STALE_REASON = '오래된 기사';

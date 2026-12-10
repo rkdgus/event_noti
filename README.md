@@ -1,6 +1,6 @@
 # 제주 행사 모아보기
 
-제주도의 축제·공연·전시·마켓·체험 행사를 한곳에서 보여주는 사이트입니다. Cloudflare Workers(Hono) + D1 + KV + Workers AI + Turnstile 로 동작하며 무료 플랜 안에서 운영합니다.
+제주도의 축제·공연·전시·마켓·체험·스포츠 대회(마라톤·철인3종·트레일·수영 등) 행사를 한곳에서 보여주는 사이트입니다. Cloudflare Workers(Hono) + D1 + KV + Workers AI + Turnstile 로 동작하며 무료 플랜 안에서 운영합니다.
 
 - 사이트: https://jeju-events.garmin-intervals-mcp.workers.dev
 - 관리자: `/admin` (비밀번호는 `ADMIN_PASSWORD` 시크릿)
@@ -40,7 +40,7 @@ npx wrangler secret put ANTHROPIC_API_KEY
 
 ## 무료 플랜 참고
 
-- 언론사 기사: 매시 정각에 RSS 2곳을 수집하고 최대 3건을 AI로 추출합니다.
+- 언론사 기사: 매시 정각에 RSS 2곳을 수집하고 최대 6건을 AI로 추출합니다(RSS 2회 + 기사 6회 = 요청 8회). 수집 대상 키워드는 공연, 행사, 마라톤, 철인3종, 울트라, 트레일, 수영, 대회, 축제, 이벤트 등이며, 우승·입상·완주 같은 결과 기사는 제외합니다. 대회류는 '스포츠·대회' 분류로 저장됩니다.
 - TourAPI: 매일 03:00 KST(cron `0 18 * * *`)에 갱신합니다.
 - Workers AI 무료 한도는 하루 10,000 neurons 입니다. 모델: `@cf/meta/llama-3.1-8b-instruct-fp8`.
 - 7개 언론사의 RSS 주소는 첫 수집 실행 전까지 검증되지 않았습니다. `/admin` 에서 "지금 기사 수집"을 누른 뒤 `/admin/news` 에서 오류가 난 곳을 확인하고 비활성화하세요.

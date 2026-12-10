@@ -38,6 +38,20 @@ describe('parseExtracted', () => {
   });
 });
 
+describe('extraction prompt and categories', () => {
+  it('accepts 스포츠·대회 and the prompt describes races', async () => {
+    expect(parseExtracted(ev({ category: '스포츠·대회' }), TODAY)).toMatchObject({ category: '스포츠·대회' });
+    let body = '';
+    const f = (async (_u: any, init: any) => { body = String(init.body); return new Response(JSON.stringify({ content: [{ text: ev() }] }), { status: 200 }); }) as typeof fetch;
+    await new ClaudeExtractor('key', f).extract({ title: 't', text: 'x', published_at: null, today: TODAY });
+    const p = JSON.parse(body).messages[0].content as string;
+    expect(p).toContain('스포츠·대회');
+    expect(p).toContain('철인3종');
+    expect(p).toContain('참가자 모집');
+    expect(p).toContain('우승');
+  });
+});
+
 describe('ClaudeExtractor', () => {
   it('calls Messages API and parses', async () => {
     let seen: any;

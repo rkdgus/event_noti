@@ -46,6 +46,34 @@ describe('mapItem / fetchFestivals', () => {
     expect(b.image_url).toBeNull();
   });
 
+  it('classifies category by title keywords (sports first)', () => {
+    const cat = (title: string) => mapItem({ contentid: '1', title, eventstartdate: '20261220' }).category;
+    expect(cat('제주 국제 마라톤')).toBe('스포츠·대회');
+    expect(cat('철인3종 대회')).toBe('스포츠·대회');
+    expect(cat('오픈워터 수영')).toBe('스포츠·대회');
+    expect(cat('트레일 걷기')).toBe('스포츠·대회');
+    expect(cat('마라톤 기념 콘서트')).toBe('스포츠·대회');
+    expect(cat('봄 음악회')).toBe('공연·전시');
+    expect(cat('뮤지컬 갈라')).toBe('공연·전시');
+    expect(cat('사진 전시')).toBe('공연·전시');
+    expect(cat('토요 장터')).toBe('마켓');
+    expect(cat('감귤 체험')).toBe('체험·교육');
+    expect(cat('들불축제')).toBe('축제');
+  });
+
+  it('re-syncing a changed non-admin row reclassifies; admin_edited keeps its category', async () => {
+    await syncTourApi(env, TODAY, mock(() => json(list2)));
+    expect((await row('1001')).category).toBe('축제');
+    const renamed = JSON.parse(JSON.stringify(list2));
+    renamed.response.body.items.item[0].title = '제주 한라산 트레일런 대회';
+    await syncTourApi(env, TODAY, mock(() => json(renamed)));
+    expect((await row('1001')).category).toBe('스포츠·대회');
+    await env.DB.prepare("UPDATE events SET admin_edited=1, category='마켓' WHERE external_id='1001'").run();
+    renamed.response.body.items.item[0].title = '제주 마라톤';
+    await syncTourApi(env, TODAY, mock(() => json(renamed)));
+    expect((await row('1001')).category).toBe('마켓');
+  });
+
   it('handles single-object items', async () => {
     const items = await fetchFestivals('k', TODAY, mock(() => json(listSingle)));
     expect(items.map((i) => i.contentid)).toEqual(['1001']);

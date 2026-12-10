@@ -102,7 +102,7 @@ describe('collectNews', () => {
     expect(i.reason).toBe('이미 끝난 행사');
   });
 
-  it('limits to 2 sources and 3 extractions per run; leftovers stay new', async () => {
+  it('limits to 2 sources and 6 extractions per run; leftovers stay new', async () => {
     await setup(['https://c.example/rss']);
     const many = rss(Array.from({ length: 8 }, (_, i) => [`마켓 ${i}`, `https://c.example/${i}`] as [string, string]));
     const f = (async (input: any) => {
@@ -111,10 +111,21 @@ describe('collectNews', () => {
       return new Response('<article>x</article>');
     }) as typeof fetch;
     const r = await collectNews(env, TODAY, { fetchFn: f, extractor: { async extract() { return { is_event: false, reason: '행사 아님' }; } } });
-    expect(r.excluded).toBe(3);
-    expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(5);
-    await collectNews(env, TODAY, { fetchFn: f, extractor: { async extract() { return { is_event: false, reason: '행사 아님' }; } } });
+    expect(r.excluded).toBe(6);
     expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(2);
+    await collectNews(env, TODAY, { fetchFn: f, extractor: { async extract() { return { is_event: false, reason: '행사 아님' }; } } });
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(0);
+  });
+
+  it('6 extractions use 8 fetches and stay within the default budgets', async () => {
+    await setup(['https://c.example/rss']);
+    const many = rss(Array.from({ length: 10 }, (_, i) => [`마켓 ${i}`, `https://c.example/${i}`] as [string, string]));
+    let n = 0;
+    const f = (async (input: any) => { n++; return String(input).endsWith('/rss') ? new Response(many) : new Response('<article>x</article>'); }) as typeof fetch;
+    const c = countingDb(env.DB);
+    await collectNews({ ...env, DB: c.db }, TODAY, { fetchFn: f, extractor });
+    expect(n).toBe(7);
+    expect(c.count()).toBeLessThanOrEqual(40);
   });
 
   it('stops when fetch budget is exhausted', async () => {
@@ -160,7 +171,7 @@ describe('collectNews D1 budget (free plan: 50 queries/invocation)', () => {
     c.reset();
     const r2 = await collectNews({ ...env, DB: c.db }, TODAY, { fetchFn: bigFetch, extractor: noEvent });
     expect(c.count()).toBeLessThanOrEqual(40);
-    expect(r2.candidates + r2.excluded - 3).toBe(0); // only the 3 extractions this run
+    expect(r2.candidates + r2.excluded - 6).toBe(0); // only the 6 extractions this run
   });
 
   it('stops gracefully when the D1 budget is exhausted', async () => {
@@ -190,7 +201,7 @@ describe('collectNews ordering, staleness, timeouts', () => {
     const seen: string[] = [];
     const f = (async (input: any) => String(input).endsWith('/rss') ? new Response(xml) : new Response('<article>x</article>')) as typeof fetch;
     await collectNews(env, TODAY, { fetchFn: f, extractor: { async extract(a) { seen.push(a.title); return { is_event: false, reason: '행사 아님' }; } } });
-    expect(seen).toEqual(['마켓 new', '마켓 mid2', '마켓 mid']);
+    expect(seen).toEqual(['마켓 new', '마켓 mid2', '마켓 mid', '마켓 old']); // all four fit in the 6-extraction cap, newest first
   });
 
   it("auto-excludes 'new' items older than 3 days as 오래된 기사", async () => {
