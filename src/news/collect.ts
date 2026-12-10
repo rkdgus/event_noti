@@ -1,5 +1,5 @@
 import type { Env } from '../env';
-import { insertEvent } from '../db/events';
+import { findDuplicateEvent, insertEvent } from '../db/events';
 import {
   excludeStaleNew, existingUrls, insertNewsItemsStatements, listDueSources, listNewestNew, recordFetch, setItemState,
 } from '../db/news';
@@ -21,6 +21,7 @@ const MAX_EXTRACTIONS = 6;
 const STALE_DAYS = 3;
 const FETCH_TIMEOUT_MS = 10_000;
 const STALE_REASON = '오래된 기사';
+const DUP_REASON = '중복';
 const REASONS = new Set(['행사 아님', '날짜 없음', '이미 끝난 행사', 'AI 응답 해석 실패', STALE_REASON]);
 const DEFAULT_REGION = '제주시 동지역' as const;
 
@@ -126,7 +127,7 @@ export async function collectNews(env: Env, today: string, deps: Deps = {}): Pro
     take();
     for (const item of await listNewestNew(db, deps.maxExtractions ?? MAX_EXTRACTIONS)) {
       if (used + perItem > limit) break;
-      if (queries + 2 > qmax) break;
+      if (queries + 3 > qmax) break;
       let text: string;
       try {
         const res = await fetchFn(item.url);
@@ -152,6 +153,14 @@ export async function collectNews(env: Env, today: string, deps: Deps = {}): Pro
         if (!x.is_event) {
           take();
           await setItemState(db, item.id, 'excluded', REASONS.has(x.reason) ? x.reason : '행사 아님');
+          r.excluded++;
+          continue;
+        }
+        take();
+        if (await findDuplicateEvent(db, x)) {
+          // Same event already known (approved, pending or rejected): don't create another draft.
+          take();
+          await setItemState(db, item.id, 'excluded', DUP_REASON);
           r.excluded++;
           continue;
         }

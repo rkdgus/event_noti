@@ -299,3 +299,34 @@ describe('POST /admin/news/run (browser)', () => {
     expect(t).toContain('action="/admin/tourapi/run"');
   });
 });
+
+describe('automatic duplicate filtering', () => {
+  it('sameEventTitle matches year/회차 variants but not different events', async () => {
+    const { sameEventTitle } = await import('../src/db/events');
+    expect(sameEventTitle('제15회 직업계고 취업 도전 수기 공모전', '2026학년도 제15회 직업계고 취업 도전 수기 공모전')).toBe(true);
+    expect(sameEventTitle('2026 제주국제마라톤', '제주국제마라톤 대회')).toBe(true);
+    expect(sameEventTitle('애월 마켓', '애월 플리마켓')).toBe(false);
+    expect(sameEventTitle('제주 트레일 러닝', '제주 오픈워터 수영대회')).toBe(false);
+  });
+
+  it('second article about the same event is excluded as 중복, no extra draft', async () => {
+    await setup(['https://a.example/rss']);
+    const f = (async (input: any) => {
+      const u = String(input);
+      if (u.endsWith('/rss')) return new Response(rss([['애월 마켓 열린다', 'https://a.example/1'], ['애월 마켓 개최', 'https://a.example/9']]));
+      return new Response('<article>x</article>');
+    }) as typeof fetch;
+    const r = await collectNews(env, TODAY, { fetchFn: f, extractor: { async extract() { return okEvent; } } });
+    expect(r.created).toBe(1);
+    expect(r.excluded).toBe(1);
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM events").first<any>()).n).toBe(1);
+    expect((await env.DB.prepare("SELECT reason FROM news_items WHERE state='excluded'").first<any>()).reason).toBe('중복');
+  });
+
+  it('a draft the admin already rejected is not proposed again', async () => {
+    await setup(['https://a.example/rss']);
+    await env.DB.prepare("INSERT INTO events (source, status, title, start_date, end_date, region, category) VALUES ('admin','rejected','애월 마켓','2026-12-12','2026-12-13','제주시 서부','마켓')").run();
+    const r = await collectNews(env, TODAY, { fetchFn: mkFetch(), extractor });
+    expect(r.created).toBe(0);
+  });
+});

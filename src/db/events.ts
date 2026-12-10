@@ -170,6 +170,49 @@ function isPossibleDuplicate(e: { id: number; start_date: string; end_date: stri
     sharesSubstring(mine, normTitle(r.title));
 }
 
+/** Stricter normalization for automatic dedupe: drop years, 학년도/년, 제N회/N회 anywhere. */
+export function dedupeKey(t: string): string {
+  return t
+    .replace(/(19|20)\d{2}\s*(학년도|년도|년)?/g, '')
+    .replace(/제?\s*\d+\s*회/g, '')
+    .replace(/[^\p{L}\p{N}]/gu, '')
+    .toLowerCase();
+}
+
+function bigrams(s: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i + 2 <= s.length; i++) out.push(s.slice(i, i + 2));
+  return out;
+}
+
+/** True when two titles very likely name the same event (containment or bigram Dice >= 0.7). */
+export function sameEventTitle(a: string, b: string): boolean {
+  const x = dedupeKey(a), y = dedupeKey(b);
+  if (x.length < 4 || y.length < 4) return x === y && x.length > 0;
+  if (x === y || x.includes(y) || y.includes(x)) return true;
+  const bx = bigrams(x), by = bigrams(y);
+  const pool = new Map<string, number>();
+  for (const g of by) pool.set(g, (pool.get(g) ?? 0) + 1);
+  let hit = 0;
+  for (const g of bx) {
+    const n = pool.get(g) ?? 0;
+    if (n > 0) { hit++; pool.set(g, n - 1); }
+  }
+  return (2 * hit) / (bx.length + by.length) >= 0.7;
+}
+
+/** Id of an existing event (any status, incl. rejected) with overlapping dates and the same title, or null. One D1 query. */
+export async function findDuplicateEvent(
+  db: D1Database,
+  e: { title: string; start_date: string; end_date: string },
+): Promise<number | null> {
+  const { results } = await db
+    .prepare('SELECT id, title FROM events WHERE start_date <= ? AND end_date >= ?')
+    .bind(e.end_date, e.start_date)
+    .all<{ id: number; title: string }>();
+  return results.find((r) => sameEventTitle(e.title, r.title))?.id ?? null;
+}
+
 export async function findPossibleDuplicates(
   db: D1Database,
   e: { id: number; title: string; start_date: string; end_date: string },
