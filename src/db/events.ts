@@ -105,7 +105,7 @@ export async function updateEvent(
     .prepare(
       `UPDATE events SET title = ?, start_date = ?, end_date = ?, weekdays = ?, time_text = ?,
         place_name = ?, address = ?, region = ?, category = ?, fee_text = ?, description = ?,
-        image_url = COALESCE(?, image_url), link_url = ?, submitter_contact = ?,
+        image_url = CASE WHEN ? = 1 THEN ? ELSE image_url END, link_url = ?, submitter_contact = ?,
         admin_edited = CASE WHEN source = 'tourapi' THEN 1 ELSE admin_edited END,
         updated_at = datetime('now')
        WHERE id = ?`,
@@ -113,7 +113,7 @@ export async function updateEvent(
     .bind(
       input.title, input.start_date, input.end_date, formatWeekdays(input.weekdays), input.time_text,
       input.place_name, input.address, input.region, input.category, input.fee_text, input.description,
-      input.image_url ?? null, input.link_url, input.submitter_contact, id,
+      input.image_url === undefined ? 0 : 1, input.image_url ?? null, input.link_url, input.submitter_contact, id,
     )
     .run();
 }

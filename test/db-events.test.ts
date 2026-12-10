@@ -78,3 +78,15 @@ describe('findPossibleDuplicates', () => {
     expect(await findPossibleDuplicates(env.DB, far)).toEqual([]);
   });
 });
+
+describe('updateEvent image semantics', () => {
+  it('undefined keeps, string sets, null clears', async () => {
+    const id = await ins({ image_url: '/img/a' } as any);
+    await updateEvent(env.DB, id, { ...base, title: 'x' });
+    expect((await getById(env.DB, id))!.image_url).toBe('/img/a');
+    await updateEvent(env.DB, id, { ...base, image_url: '/img/b' });
+    expect((await getById(env.DB, id))!.image_url).toBe('/img/b');
+    await updateEvent(env.DB, id, { ...base, image_url: null });
+    expect((await getById(env.DB, id))!.image_url).toBeNull();
+  });
+});

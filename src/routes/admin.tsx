@@ -1,9 +1,18 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { MiddlewareHandler } from 'hono';
 import type { Env } from '../env';
 import { safeEqual, signSession, verifySession } from '../services/auth';
-import { Layout } from '../views/layout';
+import {
+  countPending, deleteEvent, findPossibleDuplicates, getById, insertEvent, listAdmin,
+  setSourceRemoved, setStatus, updateEvent, type EventRow,
+} from '../db/events';
+import { SOURCES, STATUSES, type Source, type Status } from '../domain/types';
+import { validateEventForm } from '../domain/validate';
+import { ImageError, saveImage } from '../services/images';
+import { Dashboard, EventEditPage, EventsPage, PendingPage, rowToValues } from '../views/admin/pages';
+import type { FormValues } from '../views/form';
 import { LoginPage } from '../views/admin/login';
 
 export const admin = new Hono<{ Bindings: Env }>();
@@ -66,5 +75,110 @@ admin.post('/logout', (c) => {
   return c.redirect('/admin/login');
 });
 
-// Placeholder; the dashboard arrives in Task 8.
-admin.get('/', (c) => c.html(<Layout title="관리자 - 제주 행사 모아보기"><h1>관리자</h1></Layout>));
+type Ctx = Context<{ Bindings: Env }>;
+
+async function readForm(c: Ctx) {
+  const body = await c.req.parseBody({ all: true });
+  const values: FormValues = {};
+  for (const [k, v] of Object.entries(body)) {
+    if (typeof v === 'string') values[k] = v;
+    else if (Array.isArray(v)) values[k] = v.filter((x): x is string => typeof x === 'string');
+  }
+  return { body, values };
+}
+
+function parseId(c: Ctx): number | null {
+  const raw = c.req.param('id') ?? '';
+  return /^\d+$/.test(raw) ? Number(raw) : null;
+}
+
+async function withEvent(c: Ctx, fn: (e: EventRow) => Response | Promise<Response>) {
+  const id = parseId(c);
+  const e = id === null ? null : await getById(c.env.DB, id);
+  if (!e) return c.text('행사를 찾을 수 없어요.', 404);
+  return fn(e);
+}
+
+const backTo = (e: EventRow) => (e.status === 'pending' ? '/admin/pending' : '/admin/events');
+
+admin.get('/', async (c) => c.html(<Dashboard pending={await countPending(c.env.DB)} />));
+
+admin.get('/pending', async (c) => {
+  const rows = await listAdmin(c.env.DB, { status: 'pending' });
+  const items = await Promise.all(rows.map(async (e) => ({ e, dups: await findPossibleDuplicates(c.env.DB, e) })));
+  return c.html(<PendingPage items={items} />);
+});
+
+admin.get('/events', async (c) => {
+  const q = c.req.query();
+  const source = (SOURCES as readonly string[]).includes(q.source ?? '') ? (q.source as Source) : undefined;
+  const status = (STATUSES as readonly string[]).includes(q.status ?? '') ? (q.status as Status) : undefined;
+  const removed = q.removed === '1' ? true : undefined;
+  const rows = await listAdmin(c.env.DB, { source, status, removed });
+  return c.html(<EventsPage rows={rows} filter={{ source, status, removed: removed === true }} />);
+});
+
+admin.get('/events/new', (c) =>
+  c.html(<EventEditPage title="행사 등록" values={{}} errors={{}} action="/admin/events" />));
+
+admin.post('/events', async (c) => {
+  const { body, values } = await readForm(c);
+  const fail = (errors: Record<string, string>) =>
+    c.html(<EventEditPage title="행사 등록" values={values} errors={errors} action="/admin/events" />, 400);
+  const parsed = validateEventForm(values);
+  if (!parsed.ok) return fail(parsed.errors);
+  const up = await uploadImage(c, body.image);
+  if (up.error) return fail({ image: up.error });
+  await insertEvent(c.env.DB, { ...parsed.value, source: 'admin', status: 'approved', image_url: up.url });
+  return c.redirect('/admin/events', 303);
+});
+
+admin.get('/events/:id/edit', (c) =>
+  withEvent(c, (e) =>
+    c.html(<EventEditPage title="행사 수정" values={rowToValues(e)} errors={{}} action={`/admin/events/${e.id}`} event={e} />)));
+
+admin.post('/events/:id', (c) =>
+  withEvent(c, async (e) => {
+    const { body, values } = await readForm(c);
+    const fail = (errors: Record<string, string>) =>
+      c.html(<EventEditPage title="행사 수정" values={values} errors={errors} action={`/admin/events/${e.id}`} event={e} />, 400);
+    const parsed = validateEventForm(values);
+    if (!parsed.ok) return fail(parsed.errors);
+    const up = await uploadImage(c, body.image);
+    if (up.error) return fail({ image: up.error });
+    // undefined keeps the current image, null clears it, a string replaces it.
+    const image_url = up.url ?? (values.remove_image === '1' ? null : undefined);
+    await updateEvent(c.env.DB, e.id, { ...parsed.value, image_url });
+    return c.redirect(backTo(e), 303);
+  }));
+
+admin.post('/events/:id/status', (c) =>
+  withEvent(c, async (e) => {
+    const { values } = await readForm(c);
+    const status = values.status;
+    if (status !== 'approved' && status !== 'rejected' && status !== 'hidden') return c.text('잘못된 상태예요.', 400);
+    await setStatus(c.env.DB, e.id, status);
+    return c.redirect(backTo(e), 303);
+  }));
+
+admin.post('/events/:id/restore', (c) =>
+  withEvent(c, async (e) => {
+    await setSourceRemoved(c.env.DB, e.id, false);
+    return c.redirect('/admin/events', 303);
+  }));
+
+admin.post('/events/:id/delete', (c) =>
+  withEvent(c, async (e) => {
+    await deleteEvent(c.env.DB, e.id);
+    return c.redirect(backTo(e), 303);
+  }));
+
+async function uploadImage(c: Ctx, img: unknown): Promise<{ url?: string; error?: string }> {
+  if (!(img instanceof File) || img.size === 0) return {};
+  try {
+    return { url: await saveImage(c.env.KV, img) };
+  } catch (e) {
+    if (e instanceof ImageError) return { error: e.message };
+    throw e;
+  }
+}

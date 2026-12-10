@@ -36,7 +36,7 @@ function Field({ label, name, errors, children }: { label: string; name: string;
 
 export function EventForm(props: {
   values: FormValues; errors: Record<string, string>; action: string;
-  mode: 'submit' | 'admin'; siteKey?: string; submitLabel?: string;
+  mode: 'submit' | 'admin'; siteKey?: string; submitLabel?: string; existingImage?: string | null;
 }) {
   const { values: v, errors, action, mode } = props;
   const weekdays = (Array.isArray(v.weekdays) ? v.weekdays : v.weekdays ? [v.weekdays] : []) as string[];
@@ -82,6 +82,9 @@ export function EventForm(props: {
       <Field label="사진 (JPG, PNG, WebP / 5MB 이하)" name="image" errors={errors}>
         <input type="file" name="image" accept="image/jpeg,image/png,image/webp" />
       </Field>
+      {props.existingImage ? (
+        <p><label><input type="checkbox" name="remove_image" value="1" />사진 삭제</label></p>
+      ) : null}
       {text('submitter_contact', mode === 'submit' ? '연락처 (선택)' : '연락처')}
       {mode === 'submit' ? <p class="meta">연락처는 운영자만 볼 수 있어요.</p> : null}
       {mode === 'submit' ? (
