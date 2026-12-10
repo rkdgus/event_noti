@@ -10,7 +10,7 @@ export default defineConfig(async () => {
         remoteBindings: false,
         wrangler: { configPath: './wrangler.jsonc' },
         miniflare: {
-          // bundled workerd is older than wrangler.jsonc's compatibility_date
+          // Exists because the bundled workerd doesn't support the wrangler.jsonc compatibility_date yet; remove once it does.
           compatibilityDate: '2026-08-22',
           bindings: {
             TEST_MIGRATIONS: migrations,
