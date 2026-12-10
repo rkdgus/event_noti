@@ -19,7 +19,12 @@ const REGION_PARAMS: Record<string, string> = { areaCode: '39' };
 const COMMON_PARAMS: Record<string, string> = { MobileOS: 'ETC', MobileApp: 'JejuEvents', _type: 'json' };
 const PAGE_SIZE = 100;
 const MAX_PAGES = 20;
-const MAX_DETAIL_CALLS = 50;
+// Free plan allows 50 external subrequests per invocation: budget ALL fetches (list pages + 2 per detailed item).
+const MAX_FETCHES = 45;
+// Ruling R6: query from today-365d (API eventStartDate semantics unverified) and filter end_date >= today locally.
+const LOOKBACK_DAYS = 365;
+const REMOVAL_MAX_RATIO = 0.3;
+const REMOVAL_MIN_ROWS = 3;
 // List item fields used: contentid, title, addr1, eventstartdate, eventenddate, firstimage.
 // Detail fields used: overview, homepage (common); playtime, usetimefestival, eventplace (intro).
 const DEFAULT_REGION = '제주시 동지역' as const;
@@ -64,13 +69,19 @@ export async function fetchFestivals(key: string, today: string, fetchFn: Fetch 
   const out: TourItem[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
     const { items, total } = await call(fetchFn, key, EP_LIST, {
-      ...REGION_PARAMS, eventStartDate: today.replaceAll('-', ''),
+      ...REGION_PARAMS, eventStartDate: shiftDays(today, -LOOKBACK_DAYS).replaceAll('-', ''),
       numOfRows: String(PAGE_SIZE), pageNum: String(page),
     });
     out.push(...items);
     if (items.length === 0 || out.length >= total) return out;
   }
   throw new TourApiError('too many pages');
+}
+
+function shiftDays(d: string, n: number): string {
+  const t = new Date(`${d}T00:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + n);
+  return t.toISOString().slice(0, 10);
 }
 
 const ymd = (s?: string): string | null => {
@@ -82,8 +93,7 @@ const clip = (s: string | undefined, max: number): string | null => {
   return t ? t.slice(0, max) : null;
 };
 const stripHtml = (s: string) =>
-  s.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim();
+  s.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').trim();
 
 function imageOf(url?: string): string | null {
   const u = (url ?? '').trim();
@@ -138,8 +148,11 @@ type DbRow = {
 
 export async function syncTourApi(
   env: Env, today: string, fetchFn: Fetch = fetch,
-): Promise<{ upserted: number; removed: number; skipped: boolean }> {
+): Promise<{ upserted: number; removed: number; skipped: boolean; removalSkipped?: boolean }> {
   const skipped = { upserted: 0, removed: 0, skipped: true };
+  let fetches = 0;
+  const rawFetch = fetchFn;
+  fetchFn = ((...a: Parameters<Fetch>) => { fetches++; return rawFetch(...a); }) as Fetch;
   if (!env.TOURAPI_KEY) { console.warn('TOURAPI_KEY missing; skipping TourAPI sync'); return skipped; }
   let items: TourItem[];
   try {
@@ -155,12 +168,11 @@ export async function syncTourApi(
   const existing = new Map(results.map((r) => [r.external_id, r]));
   const stamp = new Date().toISOString();
   const stmts: D1PreparedStatement[] = [];
-  let detailCalls = 0;
   let upserted = 0;
 
   for (const item of items) {
     const base = mapItem(item);
-    if (!base.external_id || !base.title || !base.start_date) continue;
+    if (!base.external_id || !base.title || !base.start_date || base.end_date < today) continue;
     const row = existing.get(base.external_id);
     if (row?.admin_edited) {
       stmts.push(db.prepare('UPDATE events SET last_seen_at = ?, source_removed = 0 WHERE id = ?').bind(stamp, row.id));
@@ -169,8 +181,7 @@ export async function syncTourApi(
     const changed = !row || row.title !== base.title || row.start_date !== base.start_date ||
       row.end_date !== base.end_date || row.address !== base.address || row.image_url !== base.image_url;
     let detail: TourDetail | null = null;
-    if ((changed || row?.description == null) && detailCalls < MAX_DETAIL_CALLS) {
-      detailCalls++;
+    if ((changed || row?.description == null) && fetches + 2 <= MAX_FETCHES) {
       detail = await fetchDetail(fetchFn, env.TOURAPI_KEY, base.external_id);
     }
     const m = detail ? mapItem(item, detail) : base;
@@ -200,8 +211,19 @@ export async function syncTourApi(
   }
   for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   // An empty (but successful) list is not trusted as proof that everything was removed.
-  const removed = items.length ? await markUnseenRemoved(db, stamp, today) : 0;
-  return { upserted, removed, skipped: false };
+  if (!items.length) return { upserted, removed: 0, skipped: false };
+  const c = await db
+    .prepare(
+      `SELECT COUNT(*) AS visible, COALESCE(SUM(last_seen_at IS NULL OR last_seen_at != ?), 0) AS unseen
+       FROM events WHERE source = 'tourapi' AND end_date >= ? AND source_removed = 0`,
+    )
+    .bind(stamp, today)
+    .first<{ visible: number; unseen: number }>();
+  if (c && c.unseen > REMOVAL_MIN_ROWS && c.unseen > c.visible * REMOVAL_MAX_RATIO) {
+    console.warn(`tourapi: removal skipped, would flag ${c.unseen} of ${c.visible} rows`);
+    return { upserted, removed: 0, skipped: false, removalSkipped: true };
+  }
+  return { upserted, removed: await markUnseenRemoved(db, stamp, today), skipped: false };
 }
 
 /** Flags tourapi rows still running but not stamped by this run. */

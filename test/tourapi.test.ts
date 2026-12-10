@@ -124,3 +124,58 @@ describe('POST /admin/tourapi/run', () => {
     expect(csrf.status).toBe(403);
   });
 });
+
+function bulk(n: number, over: Record<string, string> = {}) {
+  return {
+    response: {
+      header: { resultCode: '0000', resultMsg: 'OK' },
+      body: {
+        items: { item: Array.from({ length: n }, (_, i) => ({
+          contentid: String(2000 + i), title: `행사${i}`, addr1: '제주특별자치도 제주시 일도동',
+          eventstartdate: '20261215', eventenddate: '20261220', firstimage: '', ...over,
+        })) },
+        totalCount: n,
+      },
+    },
+  };
+}
+
+describe('fix round 1', () => {
+  it('stays within the subrequest budget and still persists all rows', async () => {
+    const calls: string[] = [];
+    const r = await syncTourApi(env, TODAY, mock(() => json(bulk(60)), calls));
+    expect(calls.length).toBeLessThanOrEqual(45);
+    expect(r.upserted).toBe(60);
+    const n = await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE source='tourapi'").first<any>();
+    expect(n.c).toBe(60);
+    const nulls = await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE description IS NULL").first<any>();
+    expect(nulls.c).toBeGreaterThan(0);
+  });
+
+  it('queries from today-365d and keeps an ongoing festival; drops ended ones', async () => {
+    const calls: string[] = [];
+    const data = bulk(2);
+    data.response.body.items.item[0].eventstartdate = '20261101';
+    data.response.body.items.item[0].eventenddate = '20261231';
+    data.response.body.items.item[1].eventstartdate = '20251101';
+    data.response.body.items.item[1].eventenddate = '20251201';
+    await syncTourApi(env, TODAY, mock(() => json(data), calls));
+    expect(calls[0]).toContain('eventStartDate=20251210');
+    expect(await row('2000')).not.toBeNull();
+    expect(await row('2001')).toBeNull();
+    const again = await syncTourApi(env, TODAY, mock(() => json(data)));
+    expect(again.removed).toBe(0);
+    expect((await row('2000')).source_removed).toBe(0);
+  });
+
+  it('skips removal when it would flag most rows', async () => {
+    await syncTourApi(env, TODAY, mock(() => json(bulk(10))));
+    const r = await syncTourApi(env, TODAY, mock(() => json(bulk(1))));
+    expect(r).toMatchObject({ removed: 0, skipped: false, removalSkipped: true });
+    expect((await row('2005')).source_removed).toBe(0);
+  });
+
+  it('decodes &amp; last', () => {
+    expect(mapItem({ contentid: '1', title: 't', eventstartdate: '20261220' }, { overview: '&amp;lt;b&amp;gt;' }).description).toBe('&lt;b&gt;');
+  });
+});
