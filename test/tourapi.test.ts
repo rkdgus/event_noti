@@ -8,7 +8,7 @@ import intro from './fixtures/tourapi-intro.json';
 import { app } from '../src/index';
 import { adminCookie } from './helpers/admin';
 import { countingDb } from './helpers/count-db';
-import { fetchFestivals, mapItem, syncTourApi } from '../src/sync/tourapi';
+import { fetchFestivals, mapItem, resetTourApiTransport, syncTourApi } from '../src/sync/tourapi';
 
 const TODAY = '2026-12-10';
 const json = (o: unknown) => new Response(JSON.stringify(o), { status: 200 });
@@ -27,6 +27,7 @@ const row = (ext: string) =>
   env.DB.prepare("SELECT * FROM events WHERE source='tourapi' AND external_id=?").bind(ext).first<any>();
 
 beforeEach(async () => {
+  resetTourApiTransport();
   await env.DB.prepare('DELETE FROM events').run();
 });
 
@@ -250,5 +251,31 @@ describe('D1 query budget (free plan: 50 queries/invocation)', () => {
     expect((await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE title='바뀐 행사'").first<any>()).c).toBe(59);
     expect((await row('2059')).source_removed).toBe(1);
     expect((await row('2000')).source_removed).toBe(0);
+  });
+});
+
+describe('transport fallback', () => {
+  it('falls back to http when https gets 522, then stays on http', async () => {
+    const calls: string[] = [];
+    const f = (async (input: any) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.startsWith('https://')) return new Response('', { status: 522 });
+      return json(list2);
+    }) as typeof fetch;
+    const items = await fetchFestivals('k', TODAY, f);
+    expect(items).toHaveLength(2);
+    expect(calls[0].startsWith('https://apis.data.go.kr/')).toBe(true);
+    expect(calls[1].startsWith('http://apis.data.go.kr/')).toBe(true);
+    await fetchFestivals('k', TODAY, f);
+    expect(calls).toHaveLength(3);
+    expect(calls[2].startsWith('http://')).toBe(true);
+  });
+  it('falls back to http when https throws', async () => {
+    const f = (async (input: any) => {
+      if (String(input).startsWith('https://')) throw new Error('connect failed');
+      return json(list2);
+    }) as typeof fetch;
+    expect(await fetchFestivals('k', TODAY, f)).toHaveLength(2);
   });
 });

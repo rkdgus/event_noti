@@ -10,6 +10,13 @@ import type { Category } from '../domain/types';
 // data.go.kr (search "국문 관광정보 서비스_GW", KorService2) before first live run.
 // ---------------------------------------------------------------------------
 const BASE = 'https://apis.data.go.kr/B551011/KorService2';
+// data.go.kr often refuses TLS connections from Cloudflare's network (HTTP 522/525 or a thrown error);
+// its own samples use plain http. Fall back to http once when https cannot connect.
+const BASE_HTTP = 'http://apis.data.go.kr/B551011/KorService2';
+const CONNECT_FAIL = new Set([520, 521, 522, 523, 524, 525, 526]);
+let useHttp = false;
+/** Test hook. */
+export function resetTourApiTransport(): void { useHttp = false; }
 const EP_LIST = 'searchFestival2';
 const EP_COMMON = 'detailCommon2'; // overview, homepage
 const EP_INTRO = 'detailIntro2'; // playtime, usetimefestival, eventplace
@@ -52,7 +59,17 @@ class TourApiError extends Error {}
 
 async function call(fetchFn: Fetch, key: string, endpoint: string, params: Record<string, string>): Promise<{ items: any[]; total: number }> {
   const qs = new URLSearchParams({ serviceKey: key, ...COMMON_PARAMS, ...params });
-  const res = await fetchFn(`${BASE}/${endpoint}?${qs}`);
+  let res: Response | undefined;
+  if (!useHttp) {
+    try {
+      res = await fetchFn(`${BASE}/${endpoint}?${qs}`);
+      if (CONNECT_FAIL.has(res.status)) res = undefined;
+    } catch {
+      res = undefined;
+    }
+    if (!res) useHttp = true; // sticky for this isolate: don't waste the fetch budget retrying https
+  }
+  if (!res) res = await fetchFn(`${BASE_HTTP}/${endpoint}?${qs}`);
   if (!res.ok) throw new TourApiError(`${endpoint} HTTP ${res.status}`);
   const text = await res.text();
   let json: any;
