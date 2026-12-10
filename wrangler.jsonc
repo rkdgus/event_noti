@@ -21,5 +21,6 @@
     // 무료 일일 10k neurons 예산 내(호출당 수십 neurons)를 위해 8B 모델 사용. 품질이 부족하면 gemma-3-12b-it 등으로 교체.
     "WORKERS_AI_MODEL": "@cf/meta/llama-3.1-8b-instruct-fp8"
   },
+  "observability": { "enabled": true },
   "triggers": { "crons": ["0 18 * * *", "0 * * * *"] }
 }
