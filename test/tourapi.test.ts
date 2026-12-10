@@ -1,0 +1,126 @@
+import { env } from 'cloudflare:workers';
+import { beforeEach, describe, expect, it } from 'vitest';
+import list2 from './fixtures/tourapi-list-2.json';
+import listSingle from './fixtures/tourapi-list-single.json';
+const errorXml = '<OpenAPI_ServiceResponse><cmmMsgHeader><errMsg>SERVICE ERROR</errMsg><returnReasonCode>30</returnReasonCode></cmmMsgHeader></OpenAPI_ServiceResponse>';
+import common from './fixtures/tourapi-common.json';
+import intro from './fixtures/tourapi-intro.json';
+import { app } from '../src/index';
+import { adminCookie } from './helpers/admin';
+import { fetchFestivals, mapItem, syncTourApi } from '../src/sync/tourapi';
+
+const TODAY = '2026-12-10';
+const json = (o: unknown) => new Response(JSON.stringify(o), { status: 200 });
+
+function mock(list: () => Response, calls: string[] = []): typeof fetch {
+  return (async (input: any) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('searchFestival2')) return list();
+    if (url.includes('detailCommon2')) return json(common);
+    if (url.includes('detailIntro2')) return json(intro);
+    throw new Error('unexpected ' + url);
+  }) as typeof fetch;
+}
+const row = (ext: string) =>
+  env.DB.prepare("SELECT * FROM events WHERE source='tourapi' AND external_id=?").bind(ext).first<any>();
+
+beforeEach(async () => {
+  await env.DB.prepare('DELETE FROM events').run();
+});
+
+describe('mapItem / fetchFestivals', () => {
+  it('maps two list items', async () => {
+    const items = await fetchFestivals('k', TODAY, mock(() => json(list2)));
+    expect(items).toHaveLength(2);
+    const a = mapItem(items[0], { ...common.response.body.items.item[0], ...intro.response.body.items.item[0] });
+    expect(a).toMatchObject({
+      external_id: '1001', title: '제주 들불축제', start_date: '2026-12-20', end_date: '2026-12-22',
+      category: '축제', region: '제주시 서부(애월·한림·한경·추자)', description: '불을 놓는 전통 축제\n즐겨보세요.',
+      link_url: 'https://www.jeju.go.kr/fire', time_text: '18:00~21:00', fee_text: '무료', place_name: '새별오름',
+      image_url: 'https://tong.visitkorea.or.kr/cms/resource/1001.jpg',
+    });
+    const b = mapItem(items[1]);
+    expect(b.region).toBe('서귀포시 동지역');
+    expect(b.image_url).toBeNull();
+  });
+
+  it('handles single-object items', async () => {
+    const items = await fetchFestivals('k', TODAY, mock(() => json(listSingle)));
+    expect(items.map((i) => i.contentid)).toEqual(['1001']);
+  });
+});
+
+describe('syncTourApi', () => {
+  it('inserts approved rows with detail', async () => {
+    const r = await syncTourApi(env, TODAY, mock(() => json(list2)));
+    expect(r).toEqual({ upserted: 2, removed: 0, skipped: false });
+    const a = await row('1001');
+    expect(a.status).toBe('approved');
+    expect(a.fee_text).toBe('무료');
+  });
+
+  it('XML error body with HTTP 200 -> skipped, nothing touched', async () => {
+    await syncTourApi(env, TODAY, mock(() => json(list2)));
+    const r = await syncTourApi(env, TODAY, mock(() => new Response(errorXml, { status: 200 })));
+    expect(r.skipped).toBe(true);
+    expect((await row('1001')).source_removed).toBe(0);
+    expect((await row('1002')).source_removed).toBe(0);
+  });
+
+  it('non-200 and bad resultCode are skipped', async () => {
+    expect((await syncTourApi(env, TODAY, mock(() => new Response('x', { status: 500 })))).skipped).toBe(true);
+    const bad = { response: { header: { resultCode: '0030', resultMsg: 'x' } } };
+    expect((await syncTourApi(env, TODAY, mock(() => json(bad)))).skipped).toBe(true);
+  });
+
+  it('absent row is marked removed; reappearing clears it; single-item response works', async () => {
+    await syncTourApi(env, TODAY, mock(() => json(list2)));
+    const r = await syncTourApi(env, TODAY, mock(() => json(listSingle)));
+    expect(r).toMatchObject({ removed: 1, skipped: false });
+    expect((await row('1002')).source_removed).toBe(1);
+    expect((await row('1001')).source_removed).toBe(0);
+    await syncTourApi(env, TODAY, mock(() => json(list2)));
+    expect((await row('1002')).source_removed).toBe(0);
+  });
+
+  it('admin_edited row keeps its edits; hidden stays hidden', async () => {
+    await syncTourApi(env, TODAY, mock(() => json(list2)));
+    await env.DB.prepare("UPDATE events SET admin_edited=1, category='마켓', title='수정됨' WHERE external_id='1001'").run();
+    await env.DB.prepare("UPDATE events SET status='hidden' WHERE external_id='1002'").run();
+    const changed = JSON.parse(JSON.stringify(list2));
+    changed.response.body.items.item[0].title = '바뀐 제목';
+    changed.response.body.items.item[1].title = '바뀐 제목2';
+    await syncTourApi(env, TODAY, mock(() => json(changed)));
+    const a = await row('1001');
+    expect([a.category, a.title, a.last_seen_at !== null]).toEqual(['마켓', '수정됨', true]);
+    const b = await row('1002');
+    expect([b.status, b.title]).toEqual(['hidden', '바뀐 제목2']);
+  });
+
+  it('unchanged rows with detail do not re-call detail; NULL description does', async () => {
+    await syncTourApi(env, TODAY, mock(() => json(list2)));
+    const calls: string[] = [];
+    await syncTourApi(env, TODAY, mock(() => json(list2), calls));
+    expect(calls.filter((u) => u.includes('detail'))).toHaveLength(0);
+    await env.DB.prepare("UPDATE events SET description=NULL WHERE external_id='1002'").run();
+    const calls2: string[] = [];
+    await syncTourApi(env, TODAY, mock(() => json(list2), calls2));
+    expect(calls2.filter((u) => u.includes('detail'))).toHaveLength(2);
+  });
+
+  it('missing key -> skipped', async () => {
+    expect((await syncTourApi({ ...env, TOURAPI_KEY: '' }, TODAY, mock(() => json(list2)))).skipped).toBe(true);
+  });
+});
+
+describe('POST /admin/tourapi/run', () => {
+  it('requires admin session and same-origin', async () => {
+    const anon = await app.request('/admin/tourapi/run', { method: 'POST', headers: { origin: 'http://localhost' } }, env);
+    expect(anon.status).toBe(302);
+    const csrf = await app.request('/admin/tourapi/run', {
+      method: 'POST', headers: { cookie: await adminCookie(env), origin: 'http://evil.com' },
+    }, env);
+    expect(csrf.status).toBe(403);
+  });
+});

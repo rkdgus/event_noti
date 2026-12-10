@@ -14,6 +14,9 @@ import { ImageError, saveImage } from '../services/images';
 import { Dashboard, EventEditPage, EventsPage, PendingPage, rowToValues } from '../views/admin/pages';
 import type { FormValues } from '../views/form';
 import { LoginPage } from '../views/admin/login';
+import { syncTourApi } from '../sync/tourapi';
+import { todayKst } from '../domain/dates';
+import { nowOf } from '../domain/clock';
 
 export const admin = new Hono<{ Bindings: Env }>();
 
@@ -151,6 +154,8 @@ admin.post('/events/:id', (c) =>
     await updateEvent(c.env.DB, e.id, { ...parsed.value, image_url });
     return c.redirect(backTo(e), 303);
   }));
+
+admin.post('/tourapi/run', async (c) => c.json(await syncTourApi(c.env, todayKst(nowOf(c)))));
 
 admin.post('/events/:id/status', (c) =>
   withEvent(c, async (e) => {

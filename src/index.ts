@@ -3,6 +3,8 @@ import type { Env } from './env';
 import { publicRoutes } from './routes/public';
 import { admin } from './routes/admin';
 import { submitRoutes } from './routes/submit';
+import { syncTourApi } from './sync/tourapi';
+import { todayKst } from './domain/dates';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -12,8 +14,11 @@ app.route('/', publicRoutes);
 app.route('/', submitRoutes);
 app.route('/admin', admin);
 
-async function scheduled(_event: ScheduledController, _env: Env, _ctx: ExecutionContext): Promise<void> {
-  // later tasks dispatch on event.cron
+async function scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  if (event.cron === '0 18 * * *') {
+    ctx.waitUntil(syncTourApi(env, todayKst()));
+  }
+  // later tasks dispatch on other crons
 }
 
 export { app };
