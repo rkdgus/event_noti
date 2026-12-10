@@ -261,3 +261,19 @@ describe('POST /admin/news/run (authed)', () => {
     expect(await r.json()).toEqual({ fetched: 0, candidates: 0, created: 0, excluded: 0, failed: 0 });
   });
 });
+
+describe('POST /admin/news/run (browser)', () => {
+  it('renders an HTML result page when Accept: text/html', async () => {
+    await setup([]);
+    const r = await app.request('/admin/news/run', { method: 'POST', headers: { origin: 'http://localhost', accept: 'text/html', cookie: await adminCookie(env), 'x-test-now': '2026-12-15T03:00:00Z' } }, env);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-type')).toContain('text/html');
+    expect(await r.text()).toContain('기사 수집 결과');
+  });
+  it('dashboard has run buttons', async () => {
+    const r = await app.request('/admin', { headers: { cookie: await adminCookie(env) } }, env);
+    const t = await r.text();
+    expect(t).toContain('action="/admin/news/run"');
+    expect(t).toContain('action="/admin/tourapi/run"');
+  });
+});

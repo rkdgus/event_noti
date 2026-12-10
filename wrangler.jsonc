@@ -7,18 +7,19 @@
     {
       "binding": "DB",
       "database_name": "jeju-events-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "2d6e2130-e07e-4145-a393-7bebc77f1a3e",
       "migrations_dir": "migrations"
     }
   ],
   "kv_namespaces": [
-    { "binding": "KV", "id": "00000000000000000000000000000000" }
+    { "binding": "KV", "id": "fa6e643f782445b49209a725c7074aee" }
   ],
   "ai": { "binding": "AI" },
   "vars": {
-    "TURNSTILE_SITE_KEY": "1x00000000000000000000AA",
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGooigc5cbNbLc3b",
     "EXTRACTOR": "workers-ai",
-    "WORKERS_AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    // 무료 일일 10k neurons 예산 내(호출당 수십 neurons)를 위해 8B 모델 사용. 품질이 부족하면 gemma-3-12b-it 등으로 교체.
+    "WORKERS_AI_MODEL": "@cf/meta/llama-3.1-8b-instruct-fp8"
   },
   "triggers": { "crons": ["0 18 * * *", "0 * * * *"] }
 }

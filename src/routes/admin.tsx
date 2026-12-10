@@ -11,7 +11,7 @@ import {
 import { SOURCES, STATUSES, type Source, type Status } from '../domain/types';
 import { validateEventForm } from '../domain/validate';
 import { ImageError, saveImage } from '../services/images';
-import { Dashboard, EventEditPage, EventsPage, PendingPage, rowToValues } from '../views/admin/pages';
+import { Dashboard, EventEditPage, EventsPage, PendingPage, RunResultPage, rowToValues } from '../views/admin/pages';
 import type { FormValues } from '../views/form';
 import { LoginPage } from '../views/admin/login';
 import { collectNews } from '../news/collect';
@@ -203,9 +203,15 @@ admin.post('/news/items/:id/convert', async (c) => {
   return c.redirect(`/admin/events/${eventId}/edit`, 303);
 });
 
-admin.post('/news/run', async (c) => c.json(await collectNews(c.env, todayKst(nowOf(c)))));
+// 브라우저(Accept: text/html)에는 결과 페이지, 그 외에는 JSON을 돌려준다.
+function runResponse(c: Ctx, title: string, result: object) {
+  if ((c.req.header('accept') ?? '').includes('text/html')) return c.html(<RunResultPage title={title} result={result as Record<string, unknown>} />);
+  return c.json(result);
+}
 
-admin.post('/tourapi/run', async (c) => c.json(await syncTourApi(c.env, todayKst(nowOf(c)))));
+admin.post('/news/run', async (c) => runResponse(c, '기사 수집 결과', await collectNews(c.env, todayKst(nowOf(c)))));
+
+admin.post('/tourapi/run', async (c) => runResponse(c, 'TourAPI 갱신 결과', await syncTourApi(c.env, todayKst(nowOf(c)))));
 
 admin.post('/events/:id/status', (c) =>
   withEvent(c, async (e) => {

@@ -40,7 +40,23 @@ export function Dashboard({ pending }: { pending: number }) {
         <li><a href="/admin/events/new">행사 등록</a></li>
         <li><a href="/admin/news">언론사 관리</a></li>
       </ul>
+      <p>
+        <PostButton action="/admin/news/run" label="지금 기사 수집" />{' '}
+        <PostButton action="/admin/tourapi/run" label="지금 TourAPI 갱신" />
+      </p>
       <form method="post" action="/admin/logout"><button class="btn" type="submit">로그아웃</button></form>
+    </Layout>
+  );
+}
+
+export function RunResultPage({ title, result }: { title: string; result: Record<string, unknown> }) {
+  return (
+    <Layout title={T(title)}>
+      <p><a href="/admin">← 관리자 홈</a></p>
+      <h1>{title}</h1>
+      <ul>
+        {Object.entries(result).map(([k, v]) => <li>{k}: {typeof v === 'object' ? JSON.stringify(v) : String(v)}</li>)}
+      </ul>
     </Layout>
   );
 }
