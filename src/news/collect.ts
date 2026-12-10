@@ -11,6 +11,7 @@ import { parseRss } from './rss';
 const MAX_FETCHES = 45;
 const MAX_SOURCES = 2;
 const MAX_EXTRACTIONS = 5;
+const REASONS = new Set(['행사 아님', '날짜 없음', '이미 끝난 행사', 'AI 응답 해석 실패']);
 const DEFAULT_REGION = '제주시 동지역' as const;
 
 export type CollectResult = { fetched: number; candidates: number; created: number; excluded: number; failed: number };
@@ -20,14 +21,13 @@ class BudgetExceeded extends Error {}
 
 export async function collectNews(env: Env, today: string, deps: Deps = {}): Promise<CollectResult> {
   const limit = deps.maxFetches ?? MAX_FETCHES;
-  const base = deps.fetchFn ?? fetch;
+  const base = deps.fetchFn ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   let used = 0;
   const fetchFn = (async (input: any, init?: any) => {
     if (used >= limit) throw new BudgetExceeded();
     used++;
     return base(input, init);
   }) as typeof fetch;
-  const extractor = deps.extractor ?? makeExtractor(env, fetchFn);
   const perItem = env.EXTRACTOR === 'claude' && !deps.extractor ? 2 : 1;
   const r: CollectResult = { fetched: 0, candidates: 0, created: 0, excluded: 0, failed: 0 };
 
@@ -54,6 +54,12 @@ export async function collectNews(env: Env, today: string, deps: Deps = {}): Pro
     }
   }
 
+  let extractor: Extractor;
+  try {
+    extractor = deps.extractor ?? makeExtractor(env, fetchFn);
+  } catch {
+    return r; // misconfigured extractor: RSS ingestion done, items stay 'new'
+  }
   for (const item of await listOldestNew(env.DB, MAX_EXTRACTIONS)) {
     if (used + perItem > limit) break;
     try {
@@ -62,7 +68,7 @@ export async function collectNews(env: Env, today: string, deps: Deps = {}): Pro
       const text = await articleText(await res.text());
       const x = await extractor.extract({ title: item.title ?? '', text, published_at: item.published_at, today });
       if (!x.is_event) {
-        await setItemState(env.DB, item.id, 'excluded', x.reason);
+        await setItemState(env.DB, item.id, 'excluded', REASONS.has(x.reason) ? x.reason : '행사 아님');
         r.excluded++;
         continue;
       }

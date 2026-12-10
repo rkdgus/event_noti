@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseExtracted, ClaudeExtractor } from '../src/news/extract';
+import { parseExtracted, ClaudeExtractor, WorkersAiExtractor } from '../src/news/extract';
 import { articleText } from '../src/news/article';
 
 const TODAY = '2026-12-10';
@@ -29,8 +29,12 @@ describe('parseExtracted', () => {
     const r = parseExtracted(ev({ end_date: null, category: '뭐든', region: '서울', weekdays: [9] }), TODAY);
     expect(r).toMatchObject({ is_event: true, end_date: '2026-12-12', category: '기타', region: null, weekdays: null });
   });
-  it('is_event false passes reason, default 행사 아님', () => {
+  it('is_event false always yields fixed reason, ignoring AI text', () => {
     expect(parseExtracted('{"is_event":false}', TODAY)).toEqual({ is_event: false, reason: '행사 아님' });
+    expect(parseExtracted(JSON.stringify({ is_event: false, reason: '기사에 따르면 '.repeat(30) }), TODAY)).toEqual({ is_event: false, reason: '행사 아님' });
+  });
+  it('rejects end_date more than 400 days out', () => {
+    expect(parseExtracted(ev({ start_date: '2026-12-12', end_date: '2028-01-30' }), TODAY)).toEqual({ is_event: false, reason: '날짜 없음' });
   });
 });
 
@@ -60,5 +64,15 @@ describe('articleText', () => {
     const long = `<article>${'가'.repeat(5000)}</article>`;
     expect((await articleText(long)).length).toBe(4000);
     expect(await articleText('<body><style>a{}</style>안녕</body>')).toBe('안녕');
+  });
+});
+
+describe('WorkersAiExtractor', () => {
+  const a = { title: 't', text: 'x', published_at: null, today: TODAY };
+  it('handles string and object responses', async () => {
+    const mk = (out: unknown) => ({ run: async () => out }) as any;
+    expect((await new WorkersAiExtractor(mk({ response: ev() }), 'm').extract(a)).is_event).toBe(true);
+    expect((await new WorkersAiExtractor(mk(ev()), 'm').extract(a)).is_event).toBe(true);
+    expect((await new WorkersAiExtractor(mk({ response: JSON.parse(ev()) }), 'm').extract(a)).is_event).toBe(true);
   });
 });

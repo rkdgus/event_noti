@@ -114,6 +114,22 @@ describe('collectNews', () => {
   });
 });
 
+describe('collectNews hardening', () => {
+  it('stores fixed reason, not AI free text', async () => {
+    await setup(['https://a.example/rss']);
+    const custom: Extractor = { async extract() { return { is_event: false, reason: 'SECRETBODY '.repeat(50) }; } };
+    await collectNews(env, TODAY, { fetchFn: mkFetch(), extractor: custom });
+    const i = await env.DB.prepare("SELECT reason FROM news_items WHERE url='https://a.example/1'").first<any>();
+    expect(i.reason).toBe('행사 아님');
+  });
+  it('still ingests RSS when claude extractor has no key', async () => {
+    await setup(['https://a.example/rss']);
+    const r = await collectNews({ ...env, EXTRACTOR: 'claude', ANTHROPIC_API_KEY: undefined } as any, TODAY, { fetchFn: mkFetch() });
+    expect(r.candidates).toBe(2);
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(2);
+  });
+});
+
 describe('POST /admin/news/run', () => {
   it('requires admin', async () => {
     const r = await app.request('/admin/news/run', { method: 'POST', headers: { origin: 'http://localhost' } }, env);
