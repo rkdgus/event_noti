@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>제주신문</title>
+<item><title><![CDATA[애월서 주말 플리마켓 열린다]]></title><link>https://news.example/a/1</link>
+<description><![CDATA[<p>이번 주말 <b>애월</b> 해안에서 &amp; 마켓이 열린다.</p>]]></description>
+<pubDate>Fri, 11 Dec 2026 09:00:00 +0900</pubDate><author>홍길동</author></item>
+<item><title>제주도의회 예산 심사</title><link>https://news.example/a/2</link><description>예산</description><pubDate>garbage</pubDate></item>
+<item><title>탐라문화제 성료</title><link>https://news.example/a/3</link></item>
+</channel></rss>

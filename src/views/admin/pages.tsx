@@ -38,6 +38,7 @@ export function Dashboard({ pending }: { pending: number }) {
         <li><a href="/admin/pending">승인 대기 목록</a></li>
         <li><a href="/admin/events">전체 행사 목록</a></li>
         <li><a href="/admin/events/new">행사 등록</a></li>
+        <li><a href="/admin/news">언론사 관리</a></li>
       </ul>
       <form method="post" action="/admin/logout"><button class="btn" type="submit">로그아웃</button></form>
     </Layout>

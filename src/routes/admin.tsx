@@ -17,6 +17,8 @@ import { LoginPage } from '../views/admin/login';
 import { syncTourApi } from '../sync/tourapi';
 import { todayKst } from '../domain/dates';
 import { nowOf } from '../domain/clock';
+import { addSource, getItem, listItems, listSources, setItemState, setSourceEnabled } from '../db/news';
+import { NewsPage } from '../views/admin/news';
 
 export const admin = new Hono<{ Bindings: Env }>();
 
@@ -154,6 +156,50 @@ admin.post('/events/:id', (c) =>
     await updateEvent(c.env.DB, e.id, { ...parsed.value, image_url });
     return c.redirect(backTo(e), 303);
   }));
+
+async function newsPage(c: Ctx, error?: string, status: 200 | 400 = 200) {
+  const [sources, items] = await Promise.all([listSources(c.env.DB), listItems(c.env.DB, { limit: 100 })]);
+  return c.html(<NewsPage sources={sources} items={items} error={error} />, status);
+}
+
+admin.get('/news', (c) => newsPage(c));
+
+admin.post('/news/sources', async (c) => {
+  const { values } = await readForm(c);
+  const name = (typeof values.name === 'string' ? values.name : '').trim();
+  const rss = (typeof values.rss_url === 'string' ? values.rss_url : '').trim();
+  if (!name) return newsPage(c, '언론사 이름을 입력해 주세요.', 400);
+  if (!/^https?:\/\/[^\s]+$/i.test(rss)) return newsPage(c, 'RSS 주소는 http 또는 https 주소여야 해요.', 400);
+  if ((await addSource(c.env.DB, name, rss)) === 'duplicate') return newsPage(c, '이미 등록된 RSS 주소예요.', 400);
+  return c.redirect('/admin/news', 303);
+});
+
+admin.post('/news/sources/:id/toggle', async (c) => {
+  const id = parseId(c);
+  const s = id === null ? undefined : (await listSources(c.env.DB)).find((x) => x.id === id);
+  if (!s) return c.text('언론사를 찾을 수 없어요.', 404);
+  await setSourceEnabled(c.env.DB, s.id, !s.enabled);
+  return c.redirect('/admin/news', 303);
+});
+
+admin.post('/news/items/:id/convert', async (c) => {
+  const id = parseId(c);
+  const item = id === null ? null : await getItem(c.env.DB, id);
+  if (!item) return c.text('기사를 찾을 수 없어요.', 404);
+  if (item.state === 'converted') {
+    const ex = await c.env.DB.prepare('SELECT id FROM events WHERE news_item_id = ?').bind(item.id).first<{ id: number }>();
+    if (ex) return c.redirect(`/admin/events/${ex.id}/edit`, 303);
+  }
+  const today = todayKst(nowOf(c));
+  const eventId = await insertEvent(c.env.DB, {
+    title: (item.title ?? '').trim() || '(제목 없음)', start_date: today, end_date: today, weekdays: null,
+    time_text: null, place_name: null, address: null, region: '제주시 동지역', category: '기타',
+    fee_text: null, description: null, link_url: item.url, submitter_contact: null,
+    source: 'news', status: 'pending', news_item_id: item.id,
+  });
+  await setItemState(c.env.DB, item.id, 'converted', item.reason);
+  return c.redirect(`/admin/events/${eventId}/edit`, 303);
+});
 
 admin.post('/tourapi/run', async (c) => c.json(await syncTourApi(c.env, todayKst(nowOf(c)))));
 
