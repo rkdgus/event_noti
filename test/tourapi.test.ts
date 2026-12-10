@@ -7,6 +7,7 @@ import common from './fixtures/tourapi-common.json';
 import intro from './fixtures/tourapi-intro.json';
 import { app } from '../src/index';
 import { adminCookie } from './helpers/admin';
+import { countingDb } from './helpers/count-db';
 import { fetchFestivals, mapItem, syncTourApi } from '../src/sync/tourapi';
 
 const TODAY = '2026-12-10';
@@ -177,5 +178,49 @@ describe('fix round 1', () => {
 
   it('decodes &amp; last', () => {
     expect(mapItem({ contentid: '1', title: 't', eventstartdate: '20261220' }, { overview: '&amp;lt;b&amp;gt;' }).description).toBe('&lt;b&gt;');
+  });
+});
+
+describe('D1 query budget (free plan: 50 queries/invocation)', () => {
+  const count = async () => (await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE source='tourapi'").first<any>()).c;
+
+  it('60 new items: all persisted within 45 D1 statements', async () => {
+    const c = countingDb(env.DB);
+    const r = await syncTourApi({ ...env, DB: c.db }, TODAY, mock(() => json(bulk(60))));
+    expect(c.count()).toBeLessThanOrEqual(45);
+    expect(r.upserted).toBe(60);
+    expect(await count()).toBe(60);
+  });
+
+  it('unchanged re-sync of 200 rows stays within budget and flags nothing', async () => {
+    for (let i = 0; i < 4; i++) await syncTourApi(env, TODAY, mock(() => json(bulk(200))));
+    expect(await count()).toBe(200);
+    const c = countingDb(env.DB);
+    const r = await syncTourApi({ ...env, DB: c.db }, TODAY, mock(() => json(bulk(200))));
+    expect(c.count()).toBeLessThanOrEqual(45);
+    expect(r).toMatchObject({ removed: 0, skipped: false });
+    expect((await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE source_removed=1").first<any>()).c).toBe(0);
+  });
+
+  it('many changed rows: defers the remainder, skips removal that run, finishes next run', async () => {
+    await syncTourApi(env, TODAY, mock(() => json(bulk(60))));
+    // a row that disappears from the API
+    await syncTourApi(env, TODAY, mock(() => json(bulk(60))));
+    const changed = bulk(59, { title: '바뀐 행사' }); // 2059 absent
+    const c = countingDb(env.DB);
+    const r1 = await syncTourApi({ ...env, DB: c.db }, TODAY, mock(() => json(changed)));
+    expect(c.count()).toBeLessThanOrEqual(45);
+    expect(r1.deferred).toBeGreaterThan(0);
+    expect(r1.removed).toBe(0);
+    expect((await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE source_removed=1").first<any>()).c).toBe(0);
+    for (let i = 0; i < 3; i++) {
+      c.reset();
+      const r = await syncTourApi({ ...env, DB: c.db }, TODAY, mock(() => json(changed)));
+      expect(c.count()).toBeLessThanOrEqual(45);
+      if (!r.deferred) break;
+    }
+    expect((await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE title='바뀐 행사'").first<any>()).c).toBe(59);
+    expect((await row('2059')).source_removed).toBe(1);
+    expect((await row('2000')).source_removed).toBe(0);
   });
 });

@@ -146,9 +146,19 @@ type DbRow = {
   address: string | null; image_url: string | null; description: string | null; admin_edited: number;
 };
 
+// Free plan allows 50 D1 queries per invocation; every statement in a batch counts as one.
+const MAX_DB_STATEMENTS = 45;
+const FIXED_QUERIES = 3; // SELECT existing, COUNT guard, removal UPDATE
+const IDS_PER_STAMP = 90; // D1 caps bound parameters at 100 per statement
+const ROWS_PER_INSERT = 6; // 15 params per row
+
+const INSERT_COLS = `(source, external_id, status, title, start_date, end_date, time_text, place_name, address,
+  region, category, fee_text, description, image_url, link_url, last_seen_at, source_removed)`;
+const INSERT_ROW = "('tourapi', ?, 'approved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)";
+
 export async function syncTourApi(
   env: Env, today: string, fetchFn: Fetch = fetch,
-): Promise<{ upserted: number; removed: number; skipped: boolean; removalSkipped?: boolean }> {
+): Promise<{ upserted: number; removed: number; skipped: boolean; removalSkipped?: boolean; deferred?: number }> {
   const skipped = { upserted: 0, removed: 0, skipped: true };
   let fetches = 0;
   const rawFetch = fetchFn;
@@ -167,36 +177,36 @@ export async function syncTourApi(
     .all<DbRow>();
   const existing = new Map(results.map((r) => [r.external_id, r]));
   const stamp = new Date().toISOString();
-  const stmts: D1PreparedStatement[] = [];
+  const stampIds: number[] = [];
+  const inserts: unknown[][] = [];
+  const updates: D1PreparedStatement[] = [];
+  // Stamp statements are reserved up front for the worst case (every item is an existing row).
+  const writeBudget = MAX_DB_STATEMENTS - FIXED_QUERIES - Math.ceil(items.length / IDS_PER_STAMP);
+  const writes = (ins: number, upd: number) => Math.ceil(ins / ROWS_PER_INSERT) + upd;
   let upserted = 0;
+  let deferred = 0;
 
   for (const item of items) {
     const base = mapItem(item);
     if (!base.external_id || !base.title || !base.start_date || base.end_date < today) continue;
     const row = existing.get(base.external_id);
-    if (row?.admin_edited) {
-      stmts.push(db.prepare('UPDATE events SET last_seen_at = ?, source_removed = 0 WHERE id = ?').bind(stamp, row.id));
-      continue;
-    }
+    if (row?.admin_edited) { stampIds.push(row.id); continue; }
     const changed = !row || row.title !== base.title || row.start_date !== base.start_date ||
       row.end_date !== base.end_date || row.address !== base.address || row.image_url !== base.image_url;
-    let detail: TourDetail | null = null;
-    if ((changed || row?.description == null) && fetches + 2 <= MAX_FETCHES) {
-      detail = await fetchDetail(fetchFn, env.TOURAPI_KEY, base.external_id);
-    }
+    const wantDetail = (changed || row?.description == null) && fetches + 2 <= MAX_FETCHES;
+    if (row && !changed && !wantDetail) { stampIds.push(row.id); continue; }
+    // Needs its own write; if this run's D1 budget is spent, leave it for the next run.
+    if (writes(inserts.length + (row ? 0 : 1), updates.length + (row ? 1 : 0)) > writeBudget) { deferred++; continue; }
+    const detail = wantDetail ? await fetchDetail(fetchFn, env.TOURAPI_KEY, base.external_id) : null;
     const m = detail ? mapItem(item, detail) : base;
     // '' marks "detailed, nothing to say" so the row is not re-detailed forever.
     const desc = detail ? (m.description ?? '') : null;
     upserted++;
     if (!row) {
-      stmts.push(db.prepare(
-        `INSERT INTO events (source, external_id, status, title, start_date, end_date, time_text, place_name, address,
-          region, category, fee_text, description, image_url, link_url, last_seen_at, source_removed)
-         VALUES ('tourapi', ?, 'approved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-      ).bind(m.external_id, m.title, m.start_date, m.end_date, m.time_text, m.place_name, m.address, m.region,
-        m.category, m.fee_text, desc, m.image_url, m.link_url, stamp));
+      inserts.push([m.external_id, m.title, m.start_date, m.end_date, m.time_text, m.place_name, m.address, m.region,
+        m.category, m.fee_text, desc, m.image_url, m.link_url, stamp]);
     } else {
-      stmts.push(db.prepare(
+      updates.push(db.prepare(
         `UPDATE events SET title = ?2, start_date = ?3, end_date = ?4, address = ?5, region = ?6, image_url = ?7,
           time_text = CASE WHEN ?1 = 1 THEN ?8 ELSE time_text END,
           place_name = CASE WHEN ?1 = 1 THEN ?9 ELSE place_name END,
@@ -209,7 +219,21 @@ export async function syncTourApi(
         m.time_text, m.place_name, m.fee_text, desc, m.link_url, stamp, row.id));
     }
   }
-  for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
+  const stmts: D1PreparedStatement[] = [...updates];
+  for (let i = 0; i < inserts.length; i += ROWS_PER_INSERT) {
+    const chunk = inserts.slice(i, i + ROWS_PER_INSERT);
+    stmts.push(db.prepare(`INSERT INTO events ${INSERT_COLS} VALUES ${chunk.map(() => INSERT_ROW).join(', ')}`).bind(...chunk.flat()));
+  }
+  for (let i = 0; i < stampIds.length; i += IDS_PER_STAMP) {
+    const ids = stampIds.slice(i, i + IDS_PER_STAMP);
+    stmts.push(db.prepare(`UPDATE events SET last_seen_at = ?, source_removed = 0 WHERE id IN (${ids.map(() => '?').join(',')})`).bind(stamp, ...ids));
+  }
+  if (stmts.length) await db.batch(stmts);
+  // Items deferred to the next run were not stamped, so this run cannot judge removals.
+  if (deferred) {
+    console.warn(`tourapi: ${deferred} items deferred to next run (D1 budget); removal skipped`);
+    return { upserted, removed: 0, skipped: false, removalSkipped: true, deferred };
+  }
   // An empty (but successful) list is not trusted as proof that everything was removed.
   if (!items.length) return { upserted, removed: 0, skipped: false };
   const c = await db
