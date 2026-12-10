@@ -271,6 +271,17 @@ describe('POST /admin/news/run (authed)', () => {
     expect(r.status).toBe(200);
     expect(await r.json()).toEqual({ fetched: 0, candidates: 0, created: 0, excluded: 0, failed: 0 });
   });
+  it('manual run processes at most 2 items (rest left for the hourly cron)', async () => {
+    await setup([]);
+    const db = env.DB;
+    for (let i = 0; i < 5; i++) {
+      await db.prepare("INSERT INTO news_items (source_id, url, title, published_at, state) VALUES (NULL, ?, ?, '2026-12-15', 'new')")
+        .bind(`https://m.example/${i}`, `마켓 ${i}`).run();
+    }
+    const r = await app.request('/admin/news/run', { method: 'POST', headers: { origin: 'http://localhost', cookie: await adminCookie(env), 'x-test-now': '2026-12-15T03:00:00Z' } }, env);
+    expect(r.status).toBe(200);
+    expect((await db.prepare("SELECT COUNT(*) n FROM news_items WHERE state='new'").first<any>()).n).toBe(3);
+  });
 });
 
 describe('POST /admin/news/run (browser)', () => {

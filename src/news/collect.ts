@@ -25,7 +25,7 @@ const REASONS = new Set(['행사 아님', '날짜 없음', '이미 끝난 행사
 const DEFAULT_REGION = '제주시 동지역' as const;
 
 export type CollectResult = { fetched: number; candidates: number; created: number; excluded: number; failed: number };
-type Deps = { fetchFn?: typeof fetch; extractor?: Extractor; maxFetches?: number; maxDbQueries?: number };
+type Deps = { fetchFn?: typeof fetch; extractor?: Extractor; maxFetches?: number; maxDbQueries?: number; maxExtractions?: number };
 
 class BudgetExceeded extends Error {}
 class DbBudgetExceeded extends Error {}
@@ -124,7 +124,7 @@ export async function collectNews(env: Env, today: string, deps: Deps = {}): Pro
       return r; // misconfigured extractor: RSS ingestion done, items stay 'new'
     }
     take();
-    for (const item of await listNewestNew(db, MAX_EXTRACTIONS)) {
+    for (const item of await listNewestNew(db, deps.maxExtractions ?? MAX_EXTRACTIONS)) {
       if (used + perItem > limit) break;
       if (queries + 2 > qmax) break;
       let text: string;

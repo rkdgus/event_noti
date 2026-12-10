@@ -209,7 +209,10 @@ function runResponse(c: Ctx, title: string, result: object) {
   return c.json(result);
 }
 
-admin.post('/news/run', async (c) => runResponse(c, '기사 수집 결과', await collectNews(c.env, todayKst(nowOf(c)))));
+// 수동 실행은 브라우저 요청이라 오래 걸리면 끊긴다(AI 1건 수 초~수십 초). 2건만 처리하고 나머지는 매시간 자동 실행에 맡긴다.
+export const MANUAL_NEWS_EXTRACTIONS = 2;
+admin.post('/news/run', async (c) =>
+  runResponse(c, '기사 수집 결과', await collectNews(c.env, todayKst(nowOf(c)), { maxExtractions: MANUAL_NEWS_EXTRACTIONS })));
 
 admin.post('/tourapi/run', async (c) => runResponse(c, 'TourAPI 갱신 결과', await syncTourApi(c.env, todayKst(nowOf(c)))));
 
