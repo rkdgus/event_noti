@@ -15,6 +15,11 @@ describe('parseRss', () => {
     expect(items[1].published_at).toBeNull();
     expect(items[2].summary).toBe('');
   });
+  it('drops items whose link is not http(s)', () => {
+    const bad = '<rss><channel><item><title>축제</title><link>javascript:alert(1)</link></item><item><title>공연</title><link> https://ok.example/1 </link></item></channel></rss>';
+    const items = parseRss(bad);
+    expect(items.map((i) => i.url)).toEqual(['https://ok.example/1']);
+  });
   it('handles a single item and empty/invalid xml', () => {
     const one = '<rss><channel><item><title>축제</title><link>https://a.example/1</link></item></channel></rss>';
     expect(parseRss(one)).toHaveLength(1);

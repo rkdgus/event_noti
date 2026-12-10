@@ -58,6 +58,7 @@ describe('news admin', () => {
     const it = await env.DB.prepare('SELECT state FROM news_items WHERE id=?').bind(id).first<any>();
     expect(it.state).toBe('converted');
     const page = await (await req('/admin/news')).text();
-    expect(page).toContain('날짜 없음'.slice(0, 0) + '제목');
+    expect(page).toContain('제목 &lt;b&gt;');
+    expect(page).toContain('사유: 날짜 없음');
   });
 });

@@ -40,7 +40,7 @@ export function parseRss(xml: string): RssItem[] {
   for (const it of list) {
     const url = text(it?.link).trim();
     const title = stripHtml(text(it?.title));
-    if (!url || !title) continue;
+    if (!/^https?:\/\//i.test(url) || !title) continue;
     const t = Date.parse(text(it?.pubDate));
     out.push({
       title,
