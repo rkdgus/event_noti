@@ -76,4 +76,30 @@ describe('WorkersAiExtractor', () => {
     expect((await new WorkersAiExtractor(mk(ev()), 'm').extract(a)).is_event).toBe(true);
     expect((await new WorkersAiExtractor(mk({ response: JSON.parse(ev()) }), 'm').extract(a)).is_event).toBe(true);
   });
+  it('handles OpenAI-style choices response', async () => {
+    const out = { choices: [{ message: { role: 'assistant', content: '```json\n' + ev() + '\n```' } }] };
+    const r = await new WorkersAiExtractor({ run: async () => out } as any, 'm').extract(a);
+    expect(r).toMatchObject({ is_event: true, title: '애월 마켓' });
+  });
+  it('throws when choices content is empty', async () => {
+    const out = { choices: [{ message: { role: 'assistant', content: '', reasoning_content: 'thinking...' } }] };
+    await expect(new WorkersAiExtractor({ run: async () => out } as any, 'm').extract(a)).rejects.toThrow();
+    await expect(new WorkersAiExtractor({ run: async () => ({}) } as any, 'm').extract(a)).rejects.toThrow();
+  });
+  it('disables thinking via chat_template_kwargs', async () => {
+    let input: any;
+    const ai = { run: async (_m: string, i: any) => ((input = i), { response: ev() }) } as any;
+    await new WorkersAiExtractor(ai, 'm').extract(a);
+    expect(input.chat_template_kwargs.enable_thinking).toBe(false);
+    expect(input.max_tokens).toBe(800);
+  });
+});
+
+describe('parseExtracted weekday names', () => {
+  const wd = (weekdays: unknown) => (parseExtracted(ev({ weekdays }), TODAY) as any).weekdays;
+  it('Korean names', () => expect(wd(['토요일', '일요일'])).toEqual([0, 6]));
+  it('English names, case-insensitive, 3-letter', () => expect(wd(['Saturday', 'sun'])).toEqual([0, 6]));
+  it('drops unknown tokens', () => expect(wd(['토', 'x'])).toEqual([6]));
+  it('all unknown -> null', () => expect(wd(['x'])).toBeNull());
+  it('numeric strings', () => expect(wd(['6', '0'])).toEqual([0, 6]));
 });

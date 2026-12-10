@@ -41,6 +41,19 @@ const nz = (v: unknown, max: number): string | null => {
   return s || null;
 };
 
+const KO_DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const EN_DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const EN_FULL = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+function weekdayOf(x: unknown): Weekday | null {
+  const t = String(x).trim().toLowerCase();
+  if (/^[0-6]$/.test(t)) return Number(t) as Weekday;
+  const ko = KO_DAYS.indexOf(t.replace(/요일$/, ''));
+  if (ko >= 0) return ko as Weekday;
+  const en = EN_DAYS.indexOf(t) >= 0 ? EN_DAYS.indexOf(t) : EN_FULL.indexOf(t);
+  return en >= 0 ? (en as Weekday) : null;
+}
+
 export function parseExtracted(raw: string, today: string): Extracted {
   const fail = (reason: string): Extracted => ({ is_event: false, reason });
   const m = /\{[\s\S]*\}/.exec(raw);
@@ -65,10 +78,8 @@ export function parseExtracted(raw: string, today: string): Extracted {
   let weekdays: Weekday[] | null = null;
   const w = Array.isArray(o.weekdays) ? o.weekdays : typeof o.weekdays === 'string' ? o.weekdays.split(/[,\s]+/) : null;
   if (w && w.length) {
-    const ds = w.map((x: unknown) => String(x).trim());
-    if (ds.every((d: string) => /^[0-6]$/.test(d))) {
-      weekdays = [...new Set(ds.map(Number))].sort() as Weekday[];
-    }
+    const ds = [...new Set(w.map(weekdayOf).filter((d: Weekday | null): d is Weekday => d !== null))].sort() as Weekday[];
+    if (ds.length) weekdays = ds;
   }
   const region = (REGIONS as readonly string[]).includes(o.region) ? (o.region as Region) : null;
   const category = (CATEGORIES as readonly string[]).includes(o.category) ? (o.category as Category) : '기타';
@@ -85,8 +96,14 @@ export class WorkersAiExtractor implements Extractor {
     const out: any = await (this.ai as any).run(this.model, {
       messages: [{ role: 'user', content: prompt(a) }],
       max_tokens: 800,
+      chat_template_kwargs: { enable_thinking: false },
     });
-    const text = typeof out === 'string' ? out : typeof out?.response === 'string' ? out.response : JSON.stringify(out?.response ?? '');
+    let text = '';
+    if (typeof out === 'string') text = out;
+    else if (typeof out?.response === 'string') text = out.response;
+    else if (out?.response && typeof out.response === 'object') text = JSON.stringify(out.response);
+    else if (typeof out?.choices?.[0]?.message?.content === 'string') text = out.choices[0].message.content;
+    if (!text.trim()) throw new Error('Workers AI 응답이 비어 있음');
     return parseExtracted(text, a.today);
   }
 }
