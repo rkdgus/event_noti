@@ -4,16 +4,14 @@ import { getPublic, listPublic } from '../db/events';
 import { nowOf } from '../domain/clock';
 import { nextOccurrence, presetRange, todayKst, type Preset } from '../domain/dates';
 import { CATEGORIES, REGIONS, type Category, type Region } from '../domain/types';
+import { isValidDate } from '../domain/validate';
 import { DetailPage } from '../views/detail';
 import { ListPage } from '../views/list';
 
 const PRESET_KEYS: Preset[] = ['today', 'weekend', 'month', 'all'];
 
-function validDate(s: string | undefined): s is string {
-  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
-  const d = new Date(s + 'T00:00:00Z');
-  return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-}
+const validDate = (s: string | undefined): s is string => s !== undefined && isValidDate(s);
+const FAR_FUTURE = '9999-12-31';
 
 export const publicRoutes = new Hono<{ Bindings: Env }>();
 
@@ -25,12 +23,15 @@ publicRoutes.get('/', async (c) => {
   const qr = c.req.query('region') ?? '';
   const qc = c.req.query('category') ?? '';
   const p = (PRESET_KEYS as string[]).includes(qp) ? (qp as Preset) : 'all';
-  const custom = validDate(qf) && validDate(qt) && qf <= qt;
-  const range = custom ? { from: qf, to: qt } : presetRange(p, today);
+  // Half-filled range: only "from" runs to the far future; only "to" starts today.
+  const from = validDate(qf) ? qf : validDate(qt) ? today : undefined;
+  const to = validDate(qt) ? qt : validDate(qf) ? FAR_FUTURE : undefined;
+  const custom = from !== undefined && to !== undefined && from <= to;
+  const range = custom ? { from, to } : presetRange(p, today);
   const region = (REGIONS as readonly string[]).includes(qr) ? (qr as Region) : undefined;
   const category = (CATEGORIES as readonly string[]).includes(qc) ? (qc as Category) : undefined;
   const rows = await listPublic(c.env.DB, { ...range, region, category, today });
-  return c.html(<ListPage rows={rows} today={today} q={{ p, ...range, region, category, custom }} />);
+  return c.html(<ListPage rows={rows} today={today} q={{ p, from: validDate(qf) ? qf : '', to: validDate(qt) ? qt : '', region, category, custom }} />);
 });
 
 publicRoutes.get('/events/:id', async (c) => {
